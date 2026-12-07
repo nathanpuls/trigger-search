@@ -54,6 +54,7 @@ global AutomationRegistry := Map(
     "workspace.start-day", {File: "dell/helpers.ahk", Action: "workspace-start"},
     "teams.open", {File: "dell/helpers.ahk", Action: "open-teams"},
     "chrome.general", {File: "", Action: "builtin:chrome-general"},
+    "dell.stimulant-refill", {File: "", Action: "builtin:stimulant-refill"},
     "teams.call-clipboard", {File: "dell/helpers.ahk", Action: "teams-call-clipboard"},
     "clipboard.store", {File: "", Action: "builtin:clipboard-store"},
     "clipboard.paste", {File: "", Action: "builtin:clipboard-paste"},
@@ -177,34 +178,7 @@ if SelfTesting {
 !a::RunAutomation("dell.launch-advancedmd")
 #HotIf !SelfTesting && WinActive("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe")
 !b::StartBlueprintChartShortcut()
-!v:: {
-    KeyWait "Alt"
-    SetKeyDelay 80, 15
-    Sleep 80
-    SendEvent "{Tab 5}"
-    Sleep 100
-    SendEvent "{Enter}"
-    Sleep 250
-    SendEvent "{Down 3}"
-    Sleep 100
-    SendEvent "{Enter}"
-    Sleep 250
-    SendEvent "{Tab}"
-    Sleep 100
-    SendText "30"
-    Sleep 100
-    SendEvent "{Tab 15}"
-    Sleep 100
-    SendEvent "{Enter}"
-    Sleep 250
-    SendEvent "{Tab 8}"
-    Sleep 100
-    SendEvent "{Delete}"
-    Sleep 100
-    SendEvent "{Up}"
-    Sleep 100
-    SendEvent "{Enter}"
-}
+!v::RunStimulantRefill()
 #HotIf !SelfTesting && AutomationShortcutEnabled("dell.mse-navigation")
 !q::RunAutomation("dell.mse-navigation")
 #HotIf !SelfTesting && AutomationShortcutEnabled("dell.plan-navigation")
@@ -4000,6 +3974,35 @@ ShowKeyboardStatus(*) {
         . "`nCtrl+Alt+Space also opens the launcher.", "Trigger Search status"
 }
 
+RunStimulantRefill() {
+    KeyWait "Alt"
+    SetKeyDelay 80, 15
+    Sleep 80
+    SendEvent "{Tab 5}"
+    Sleep 100
+    SendEvent "{Enter}"
+    Sleep 250
+    SendEvent "{Down 3}"
+    Sleep 100
+    SendEvent "{Enter}"
+    Sleep 250
+    SendEvent "{Tab}"
+    Sleep 100
+    SendText "30"
+    Sleep 100
+    SendEvent "{Tab 15}"
+    Sleep 100
+    SendEvent "{Enter}"
+    Sleep 250
+    SendEvent "{Tab 8}"
+    Sleep 100
+    SendEvent "{Delete}"
+    Sleep 100
+    SendEvent "{Up}"
+    Sleep 100
+    SendEvent "{Enter}"
+}
+
 RunBuiltinAutomation(action) {
     global SpecialClipboard, SpecialClipboardSet, RemapsEnabled
     if action = "builtin:clipboard-store" {
@@ -4011,6 +4014,10 @@ RunBuiltinAutomation(action) {
             throw Error("Remember a clipboard value first (Ctrl+Alt+5).")
         A_Clipboard := SpecialClipboard
         Send "^v"
+    } else if action = "builtin:stimulant-refill" {
+        if !WinActive("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe")
+            throw Error("Open the intended Chrome form before running stimulant refill.")
+        RunStimulantRefill()
     } else if action = "builtin:chrome-general" {
         FocusGeneralChrome()
     } else if action = "builtin:refresh-all" {
