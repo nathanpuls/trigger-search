@@ -176,7 +176,26 @@ if SelfTesting {
 #HotIf !SelfTesting && AutomationShortcutEnabled("dell.launch-advancedmd")
 !a::RunAutomation("dell.launch-advancedmd")
 #HotIf !SelfTesting && WinActive("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe")
-!b::StartBlueprintChartShortcut()
+; !b::StartBlueprintChartShortcut() ; Disabled; retained for reference.
+!v:: {
+    KeyWait "Alt"
+    SendEvent "{Tab 5}"
+    Sleep 150
+    SendEvent "{Enter}"
+    Sleep 250
+    SendEvent "{Down 3}"
+    SendEvent "{Enter}"
+    Sleep 250
+    SendEvent "{Tab}"
+    SendText "30"
+    SendEvent "{Tab 15}"
+    SendEvent "{Enter}"
+    Sleep 250
+    SendEvent "{Tab 8}"
+    SendEvent "{Delete}"
+    SendEvent "{Up}"
+    SendEvent "{Enter}"
+}
 #HotIf !SelfTesting && AutomationShortcutEnabled("dell.mse-navigation")
 !q::RunAutomation("dell.mse-navigation")
 #HotIf !SelfTesting && AutomationShortcutEnabled("dell.plan-navigation")
