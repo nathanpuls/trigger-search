@@ -14,7 +14,7 @@ global HelperActions := Map(
     "mse", Mse, "mse-fast", MseFast, "follow-up-mse", FollowUpMse,
     "sid", Sid, "plan-navigation", PlanNavigation, "mse-navigation", MseNavigation,
     "hpi", Hpi, "launch-advancedmd", LaunchAdvancedMD, "morning-startup", MorningStartup,
-    "blueprint", Blueprint, "blueprint-chart", BlueprintChartTelehealth, "it-ticket", ItTicket, "schedule-email", ScheduleEmail,
+    "blueprint-chart", BlueprintChartTelehealth, "it-ticket", ItTicket, "schedule-email", ScheduleEmail,
     "copilot", Copilot, "espanso", Espanso, "copy-back", CopyBack, "join-zoom", JoinZoom,
     "end-zoom", EndZoom, "teams-call-clipboard", TeamsCallClipboard,
     "workspace-start", StartDayWorkspace, "open-teams", OpenTeams, "close-apps", CloseApplications,
@@ -424,6 +424,7 @@ MorningStartup() {
     if !DryRun
         WinMaximize "A"
 }
+; Legacy clipboard workflow, retained as a reference; no shortcut dispatches it.
 Blueprint() {
     OpenUrl "https://clinician.blueprint.ai/sessions", "Blueprint"
     PauseFor 4000
@@ -451,7 +452,7 @@ BlueprintChartTelehealth() {
         BlueprintChartSequence((label, activate) => Steps.Push([activate ? "Invoke" : "Verify", label]))
         return
     }
-    if A_PtrSize != 8 || !WinActive("Blueprint ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe ahk_id " TargetHwnd) {
+    if A_PtrSize != 8 || !WinActive("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe ahk_id " TargetHwnd) {
         TrayTip "Open the correct patient chart in Blueprint before running this shortcut.", "Trigger Search"
         return
     }
@@ -463,6 +464,20 @@ BlueprintChartTelehealth() {
         if !rootPtr
             throw Error("Expected Blueprint control unavailable.")
         root := ComValue(13, rootPtr, 1)
+        label := "verifying the active Blueprint tab"
+        addressCondition := BlueprintUiaCondition(uia, 30005, "Address and search bar")
+        deadline := A_TickCount + 2200
+        verifiedOrigin := false
+        while A_TickCount < deadline {
+            CheckTarget()
+            if BlueprintChartOrigin(root, addressCondition) {
+                verifiedOrigin := true
+                break
+            }
+            Sleep 125
+        }
+        if !verifiedOrigin
+            throw Error("Active Blueprint tab was not verified.")
         BlueprintChartSequence((name, activate) => BlueprintChartStep(uia, root, name, activate, &label))
         TrayTip "Telehealth is ready. Review the patient and start recording yourself.", "Trigger Search"
     } catch {

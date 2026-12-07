@@ -3,7 +3,7 @@
 Persistent
 
 ; Trigger Search Windows client
-global AppVersion := "0.16.31"
+global AppVersion := "0.16.32"
 
 SendMode "Input"
 SetTitleMatchMode 2
@@ -42,7 +42,6 @@ global AutomationRegistry := Map(
     "dell.hpi", {File: "dell/helpers.ahk", Action: "hpi"},
     "dell.launch-advancedmd", {File: "dell/helpers.ahk", Action: "launch-advancedmd"},
     "dell.morning-startup", {File: "dell/helpers.ahk", Action: "morning-startup"},
-    "dell.blueprint", {File: "dell/helpers.ahk", Action: "blueprint"},
     "dell.blueprint-chart", {File: "dell/helpers.ahk", Action: "blueprint-chart"},
     "dell.it-ticket", {File: "dell/helpers.ahk", Action: "it-ticket"},
     "dell.schedule-email", {File: "dell/helpers.ahk", Action: "schedule-email"},
@@ -176,10 +175,8 @@ if SelfTesting {
 !x::RunAutomation("chrome.general")
 #HotIf !SelfTesting && AutomationShortcutEnabled("dell.launch-advancedmd")
 !a::RunAutomation("dell.launch-advancedmd")
-#HotIf !SelfTesting && AutomationShortcutEnabled("dell.blueprint")
-!b::RunAutomation("dell.blueprint")
-#HotIf !SelfTesting && AutomationShortcutEnabled("dell.blueprint-chart") && WinActive("Blueprint ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe")
-!+b::RunAutomation("dell.blueprint-chart")
+#HotIf !SelfTesting && WinActive("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe")
+!b::StartBlueprintChartShortcut()
 #HotIf !SelfTesting && AutomationShortcutEnabled("dell.mse-navigation")
 !q::RunAutomation("dell.mse-navigation")
 #HotIf !SelfTesting && AutomationShortcutEnabled("dell.plan-navigation")
@@ -3870,6 +3867,17 @@ TestWorkspaceEnabledMask() {
     } finally {
         AutomationFormattingReady := ready, DisabledAutomations := disabled
     }
+}
+StartBlueprintChartShortcut() {
+    KeyWait "b"
+    if !WinActive("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe")
+        return
+    if !AutomationShortcutEnabled("dell.blueprint-chart") {
+        TrayTip "Blueprint shortcut is unavailable. Check that Trigger Search is refreshed and the automation is enabled.", "Trigger Search"
+        return
+    }
+    TrayTip "Alt+B received. Checking the active Chrome tab.", "Trigger Search"
+    RunAutomation("dell.blueprint-chart")
 }
 RunAutomation(scriptId, choice := 0) {
     global TargetWindow, ChooserGui, ChooserOpen, AtBoundary, AutomationRegistry, ZoomLaunchDeadline

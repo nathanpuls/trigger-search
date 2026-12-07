@@ -96,15 +96,9 @@
     "dell.morning-startup"
   ],
   [
-    "Open Blueprint workflow",
-    "bp, blueprint",
-    "Open Blueprint and run the Dell clipboard workflow. Shortcut: Alt + B.",
-    "dell.blueprint"
-  ],
-  [
     "Prepare open Blueprint chart",
     "blueprint chart",
-    "With the correct Blueprint chart open in Chrome, prepare telehealth without recording. Shortcut: Alt + Shift + B.",
+    "With the correct Blueprint chart open in Chrome, prepare telehealth without recording. Shortcut: Alt + B.",
     "dell.blueprint-chart"
   ],
   [
