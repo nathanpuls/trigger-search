@@ -3,7 +3,7 @@
 Persistent
 
 ; Trigger Search Windows client
-global AppVersion := "0.16.28"
+global AppVersion := "0.16.29"
 
 SendMode "Input"
 SetTitleMatchMode 2
@@ -4500,8 +4500,12 @@ LoadLocalPatients(pathOverride := "") {
             LocalPatientStatus := "Patient directory exceeds 8 MB"
             return
         }
-        LocalPatients := ParseLocalPatients(FileRead(path, "UTF-8"))
+        conflicts := []
+        LocalPatients := ParseLocalPatients(FileRead(path, "UTF-8"), conflicts)
         LocalPatientStatus := "Patients: " LocalPatients.Length " (local)"
+        if conflicts.Length
+            LocalPatientStatus .= "  •  " conflicts.Length " conflicting MRN(s) hidden; check CSV rows "
+                . conflicts[1].First " and " conflicts[1].Other
     } catch PatientCsvError as problem {
         LocalPatients := []
         ; Only fixed wording and the CSV row number, never content.
@@ -4560,7 +4564,7 @@ PatientCsvValidateQuotes(csv) {
         throw PatientCsvError(row, "missing closing quote")
 }
 
-ParseLocalPatients(csv) {
+ParseLocalPatients(csv, conflicts := 0) {
     csv := LTrim(csv, Chr(0xFEFF))
     PatientCsvValidateQuotes(csv)
     rows := ParseCsv(csv)
@@ -4577,8 +4581,8 @@ ParseLocalPatients(csv) {
         if occurrences != 1
             throw PatientCsvError(1, "a required header appears twice")
     }
-    records := [], seen := Map()
-    seen.CaseSense := "On"
+    records := [], seen := Map(), seenRows := Map(), blocked := Map()
+    seen.CaseSense := "On", seenRows.CaseSense := "On", blocked.CaseSense := "On"
     Loop rows.Length - 1 {
         row := rows[A_Index + 1]
         blank := true
@@ -4598,9 +4602,12 @@ ParseLocalPatients(csv) {
             throw PatientCsvError(A_Index + 1, "invalid MRN or missing or invalid name")
         if seen.Has(mrn) {
             previous := seen[mrn]
-            if StrCompare(previous.FirstName, first, true) != 0
-                || StrCompare(previous.LastName, last, true) != 0
-                throw PatientCsvError(A_Index + 1, "an earlier row uses the same MRN with a different name")
+            if !blocked.Has(mrn) && (StrCompare(previous.FirstName, first, false) != 0
+                || StrCompare(previous.LastName, last, false) != 0) {
+                blocked[mrn] := true
+                if IsObject(conflicts)
+                    conflicts.Push({First: seenRows[mrn], Other: A_Index + 1})
+            }
             continue
         }
         label := last ", " first
@@ -4612,9 +4619,16 @@ ParseLocalPatients(csv) {
             Content: "", HasSavedContent: false, AiPrompt: "", Aliases: [],
             Details: [], DetailSearch: "", EditUrl: ""}
         seen[mrn] := record
+        seenRows[mrn] := A_Index + 1
         records.Push(record)
     }
-    return records
+    if !blocked.Count
+        return records
+    accepted := []
+    for record in records
+        if !blocked.Has(record.MRN)
+            accepted.Push(record)
+    return accepted
 }
 
 IsPrivatePatient(choice) {
@@ -4948,19 +4962,19 @@ TestLocalPatients() {
         synthetic := ParseLocalPatients(header "000000,PATIENT,TEST")
         Assert synthetic.Length = 1 && StrCompare(synthetic[1].MRN, "000000", true) = 0,
             "An all-zero test MRN must be accepted as text."
-        message := ""
-        try ParseLocalPatients(header "000000,PATIENT,TEST" Chr(10) "000000,OTHER,TEST")
-        catch PatientCsvError as problem
-            message := problem.Message
-        Assert InStr(message, "row 3") && InStr(message, "earlier row")
-            && !InStr(message, "000000") && !InStr(message, "OTHER"),
-            "CSV diagnostics must identify the bad row without exposing values."
+        conflicts := []
+        safe := ParseLocalPatients(header "000000,PATIENT,TEST" Chr(10) "000000,OTHER,TEST"
+            . Chr(10) "00123,Valid,Test" Chr(10) "00123,VALID,TEST"
+            . Chr(10) "000000,PATIENT,TEST", conflicts)
+        Assert safe.Length = 1 && StrCompare(safe[1].MRN, "00123", true) = 0,
+            "Conflicting patient rows cannot be actionable; unrelated and case-only duplicate rows still load."
+        Assert conflicts.Length = 1 && conflicts[1].First = 2 && conflicts[1].Other = 3,
+            "A duplicate MRN warning reports only the first pair of rows."
         Assert parsed.Length = 2 && StrCompare(parsed[1].MRN, "00123", true) = 0,
             "Patient CSV must preserve leading zeroes and deduplicate identical MRNs."
         Assert parsed[2].LastName = "TestBeta, Jr." && parsed[2].FirstName = "Zoë",
             "BOM, CRLF, quoted commas and Unicode names must be supported."
         for invalid in ["Name,Number`nTest,1", header '"00123,TestAlpha,TestFirst',
-            header "00123,TestAlpha,TestFirst`n00123,TestOther,TestFirst",
             header "00123,TestAlpha", header "00123,TestAlpha,TestFirst,extra",
             header "00123,TestAlpha,", header '00123,"TestAlpha"junk,TestFirst',
             "MRN,MRN,Last Name,First Name`n00123,00123,TestAlpha,TestFirst"] {
