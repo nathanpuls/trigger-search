@@ -3,7 +3,7 @@
 Persistent
 
 ; Trigger Search Windows client
-global AppVersion := "0.16.28"
+global AppVersion := "0.16.29"
 
 SendMode "Input"
 SetTitleMatchMode 2
@@ -4500,8 +4500,12 @@ LoadLocalPatients(pathOverride := "") {
             LocalPatientStatus := "Patient directory exceeds 8 MB"
             return
         }
-        LocalPatients := ParseLocalPatients(FileRead(path, "UTF-8"))
+        conflicts := []
+        LocalPatients := ParseLocalPatients(FileRead(path, "UTF-8"), conflicts)
         LocalPatientStatus := "Patients: " LocalPatients.Length " (local)"
+        if conflicts.Length
+            LocalPatientStatus .= "  •  " conflicts.Length " conflicting MRN(s) hidden; check CSV rows "
+                . conflicts[1].First " and " conflicts[1].Other
     } catch PatientCsvError as problem {
         LocalPatients := []
         ; Only fixed wording and the CSV row number, never content.
@@ -4560,7 +4564,7 @@ PatientCsvValidateQuotes(csv) {
         throw PatientCsvError(row, "missing closing quote")
 }
 
-ParseLocalPatients(csv) {
+ParseLocalPatients(csv, conflicts := 0) {
     csv := LTrim(csv, Chr(0xFEFF))
     PatientCsvValidateQuotes(csv)
     rows := ParseCsv(csv)
@@ -4577,8 +4581,8 @@ ParseLocalPatients(csv) {
         if occurrences != 1
             throw PatientCsvError(1, "a required header appears twice")
     }
-    records := [], seen := Map()
-    seen.CaseSense := "On"
+    records := [], seen := Map(), seenRows := Map(), blocked := Map()
+    seen.CaseSense := "On", seenRows.CaseSense := "On", blocked.CaseSense := "On"
     Loop rows.Length - 1 {
         row := rows[A_Index + 1]
         blank := true
@@ -4598,9 +4602,12 @@ ParseLocalPatients(csv) {
             throw PatientCsvError(A_Index + 1, "invalid MRN or missing or invalid name")
         if seen.Has(mrn) {
             previous := seen[mrn]
-            if StrCompare(previous.FirstName, first, true) != 0
-                || StrCompare(previous.LastName, last, true) != 0
-                throw PatientCsvError(A_Index + 1, "an earlier row uses the same MRN with a different name")
+            if !blocked.Has(mrn) && (StrCompare(previous.FirstName, first, false) != 0
+                || StrCompare(previous.LastName, last, false) != 0) {
+                blocked[mrn] := true
+                if IsObject(conflicts)
+                    conflicts.Push({First: seenRows[mrn], Other: A_Index + 1})
+            }
             continue
         }
         label := last ", " first
@@ -4612,9 +4619,16 @@ ParseLocalPatients(csv) {
             Content: "", HasSavedContent: false, AiPrompt: "", Aliases: [],
             Details: [], DetailSearch: "", EditUrl: ""}
         seen[mrn] := record
+        seenRows[mrn] := A_Index + 1
         records.Push(record)
     }
-    return records
+    if !blocked.Count
+        return records
+    accepted := []
+    for record in records
+        if !blocked.Has(record.MRN)
+            accepted.Push(record)
+    return accepted
 }
 
 IsPrivatePatient(choice) {
@@ -4699,6 +4713,7 @@ PrepareLocalPatientBlueprint(choice) {
     if busy || !PatientBlueprintPreviewEnabled() || !IsPrivatePatient(choice)
         return
     busy := true
+    step := "reload the local directory"
     try {
         LoadLocalPatients()
         patient := FindCurrentLocalPatient(choice)
@@ -4706,32 +4721,74 @@ PrepareLocalPatientBlueprint(choice) {
             TrayTip "Patient record changed or is unavailable. Search again.", "Trigger Search"
             return
         }
-        if !UniqueBlueprintName(patient) {
+        if !BlueprintChromePath() {
+    for root in ["HKCU", "HKLM"] {
+        path := RegRead(root "\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe", "", "")
+        if path != "" && FileExist(path)
+            return path
+    }
+    for root in [EnvGet("ProgramFiles"), EnvGet("ProgramFiles(x86)"), EnvGet("LOCALAPPDATA")] {
+        if root != "" && FileExist(path := root "\Google\Chrome\Application\chrome.exe")
+            return path
+    }
+    return ""
+}
+
+BlueprintStopMessage(code) {
+    static reasons := Map(10, "the Blueprint search field", 11, "one exact patient match",
+        12, "the matching patient and New appointment", 13, "Record live appointment",
+        14, "Telehealth", 15, "the telehealth audio button", 16, "the Chrome sharing picker or its controls")
+    if code = -1
+        return "The Blueprint accessibility helper timed out. Continue manually."
+    if code = 2
+        return "Blueprint lost focus before it finished. Continue manually."
+    if reasons.Has(code)
+        return "Blueprint could not verify " reasons[code] ". Continue manually."
+    return "The Blueprint accessibility helper did not finish. Continue manually."
+}
+
+UniqueBlueprintName(patient) {
             TrayTip "More than one local record has this name. Choose the chart manually.", "Trigger Search"
             return
         }
+        step := "open Chrome"
         existing := Map()
-        for hwnd in WinGetList("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe")
+        chrome := ""
+        for hwnd in WinGetList("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe") {
             existing[hwnd] := true
+            if chrome = ""
+                try chrome := WinGetProcessPath("ahk_id " hwnd)
+        }
+        if chrome = ""
+            chrome := BlueprintChromePath()
+        if chrome = "" {
+            TrayTip "Chrome was not found. Open Chrome, then try Blueprint again.", "Trigger Search"
+            return
+        }
         CancelChooser()
-        Run 'chrome.exe --new-window "https://clinician.blueprint.ai/sessions"'
+        Run '"' chrome '" --new-window "https://clinician.blueprint.ai/sessions"'
+        step := "identify the new Chrome window"
         deadline := A_TickCount + 8000
         while A_TickCount < deadline {
             hwnd := WinExist("A")
+            isChrome := false
             if hwnd && !existing.Has(hwnd)
-                && WinGetProcessName("ahk_id " hwnd) = "chrome.exe"
-                && WinGetClass("ahk_id " hwnd) = "Chrome_WidgetWin_1" {
-                if BlueprintPrepareTelehealth(hwnd, patient.FirstName " " patient.LastName)
+                try isChrome := WinGetProcessName("ahk_id " hwnd) = "chrome.exe"
+                    && WinGetClass("ahk_id " hwnd) = "Chrome_WidgetWin_1"
+            if isChrome {
+                step := "run the Windows accessibility helper"
+                code := BlueprintPrepareTelehealth(hwnd, patient.FirstName " " patient.LastName)
+                if code = 0
                     TrayTip "Review the selected patient and screen, then click Share yourself.", "Trigger Search"
                 else
-                    TrayTip "Blueprint stopped at a screen it could not verify. Continue manually.", "Trigger Search"
+                    TrayTip BlueprintStopMessage(code), "Trigger Search"
                 return
             }
             Sleep 100
         }
         TrayTip "The new Blueprint window could not be verified. Continue manually.", "Trigger Search"
     } catch {
-        TrayTip "Could not prepare Blueprint. Continue manually.", "Trigger Search"
+        TrayTip "Blueprint could not " step ". Continue manually.", "Trigger Search"
     } finally {
         busy := false
     }
@@ -4817,7 +4874,7 @@ try {
     $steps = @($namePattern, "^New appointment$", "^Record live appointment$",
         "^Telehealth$", "^Share telehealth audio\s*\+\s*Begin recording$")
     for ($attempt = 0; $attempt -lt 40; $attempt++) {
-        if ([Trigger.Foreground]::GetForegroundWindow() -ne $handle) { exit 1 }
+        if ([Trigger.Foreground]::GetForegroundWindow() -ne $handle) { exit 2 }
         if ($stage -eq 6) {
             # Work only inside the native Chrome picker. Never invoke Share.
             $dialogs = @(Get-Visible $root "^Choose what to share$|^Choose what you want to share$" |
@@ -4885,8 +4942,8 @@ try {
         }
         Start-Sleep -Milliseconds 250
     }
-} catch {}
-exit 1
+    exit (10 + $stage)
+} catch { exit 1 }
 )'
     static initialized := false
     if !initialized {
@@ -4911,7 +4968,7 @@ exit 1
         deadline := A_TickCount + 28000
         while job.Status = 0 && A_TickCount < deadline
             Sleep 100
-        return job.Status != 0 && job.ExitCode = 0
+        return job.Status = 0 ? -1 : job.ExitCode
     } finally {
         if job.Status = 0
             job.Terminate()
@@ -4948,19 +5005,19 @@ TestLocalPatients() {
         synthetic := ParseLocalPatients(header "000000,PATIENT,TEST")
         Assert synthetic.Length = 1 && StrCompare(synthetic[1].MRN, "000000", true) = 0,
             "An all-zero test MRN must be accepted as text."
-        message := ""
-        try ParseLocalPatients(header "000000,PATIENT,TEST" Chr(10) "000000,OTHER,TEST")
-        catch PatientCsvError as problem
-            message := problem.Message
-        Assert InStr(message, "row 3") && InStr(message, "earlier row")
-            && !InStr(message, "000000") && !InStr(message, "OTHER"),
-            "CSV diagnostics must identify the bad row without exposing values."
+        conflicts := []
+        safe := ParseLocalPatients(header "000000,PATIENT,TEST" Chr(10) "000000,OTHER,TEST"
+            . Chr(10) "00123,Valid,Test" Chr(10) "00123,VALID,TEST"
+            . Chr(10) "000000,PATIENT,TEST", conflicts)
+        Assert safe.Length = 1 && StrCompare(safe[1].MRN, "00123", true) = 0,
+            "Conflicting patient rows cannot be actionable; unrelated and case-only duplicate rows still load."
+        Assert conflicts.Length = 1 && conflicts[1].First = 2 && conflicts[1].Other = 3,
+            "A duplicate MRN warning reports only the first pair of rows."
         Assert parsed.Length = 2 && StrCompare(parsed[1].MRN, "00123", true) = 0,
             "Patient CSV must preserve leading zeroes and deduplicate identical MRNs."
         Assert parsed[2].LastName = "TestBeta, Jr." && parsed[2].FirstName = "Zoë",
             "BOM, CRLF, quoted commas and Unicode names must be supported."
         for invalid in ["Name,Number`nTest,1", header '"00123,TestAlpha,TestFirst',
-            header "00123,TestAlpha,TestFirst`n00123,TestOther,TestFirst",
             header "00123,TestAlpha", header "00123,TestAlpha,TestFirst,extra",
             header "00123,TestAlpha,", header '00123,"TestAlpha"junk,TestFirst',
             "MRN,MRN,Last Name,First Name`n00123,00123,TestAlpha,TestFirst"] {
