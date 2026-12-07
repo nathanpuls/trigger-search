@@ -3,7 +3,7 @@
 Persistent
 
 ; Trigger Search Windows client
-global AppVersion := "0.16.32"
+global AppVersion := "0.16.33"
 
 SendMode "Input"
 SetTitleMatchMode 2
@@ -3869,8 +3869,10 @@ TestWorkspaceEnabledMask() {
     }
 }
 StartBlueprintChartShortcut() {
+    target := WinActive("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe")
     KeyWait "b"
-    if !WinActive("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe")
+    KeyWait "Alt"
+    if !target || !WinActive("ahk_id " target)
         return
     if !AutomationShortcutEnabled("dell.blueprint-chart") {
         TrayTip "Blueprint shortcut is unavailable. Check that Trigger Search is refreshed and the automation is enabled.", "Trigger Search"
