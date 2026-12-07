@@ -4721,22 +4721,7 @@ PrepareLocalPatientBlueprint(choice) {
             TrayTip "Patient record changed or is unavailable. Search again.", "Trigger Search"
             return
         }
-        if !BlueprintStopMessage(code) {
-    static reasons := Map(10, "the Blueprint search field", 11, "one exact patient match",
-        12, "the matching patient and New appointment", 13, "Record live appointment",
-        14, "Telehealth", 15, "the telehealth audio button", 16, "the Chrome sharing picker or its controls")
-    if code = -1
-        return "The Blueprint accessibility helper timed out. Continue manually."
-    if code = 2
-        return "Blueprint lost focus before it finished. Continue manually."
-    if code = 3
-        return "Blueprint needs you to sign in in Chrome. Then try again."
-    if reasons.Has(code)
-        return "Blueprint could not verify " reasons[code] ". Continue manually."
-    return "The Blueprint accessibility helper did not finish. Continue manually."
-}
-
-UniqueBlueprintName(patient) {
+        if !UniqueBlueprintName(patient) {
             TrayTip "More than one local record has this name. Choose the chart manually.", "Trigger Search"
             return
         }
@@ -4761,6 +4746,22 @@ UniqueBlueprintName(patient) {
         busy := false
     }
 }
+
+BlueprintStopMessage(code) {
+    static reasons := Map(10, "the Blueprint search field", 11, "one exact patient match",
+        12, "the matching patient and New appointment", 13, "Record live appointment",
+        14, "Telehealth", 15, "the telehealth audio button", 16, "the Chrome sharing picker or its controls")
+    if code = -1
+        return "The Blueprint accessibility helper timed out. Continue manually."
+    if code = 2
+        return "Blueprint lost focus before it finished. Continue manually."
+    if code = 3
+        return "Blueprint needs you to sign in in Chrome. Then try again."
+    if reasons.Has(code)
+        return "Blueprint could not verify " reasons[code] ". Continue manually."
+    return "The Blueprint accessibility helper did not finish. Continue manually."
+}
+
 
 UniqueBlueprintName(patient) {
     global LocalPatients
@@ -4789,10 +4790,11 @@ try {
     $name = [Text.Encoding]::UTF8.GetString($bytes)
     Add-Type -AssemblyName UIAutomationClient
     Add-Type -AssemblyName UIAutomationTypes
-    Add-Type -MemberDefinition @"
+    $native = @"
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetAncestor(System.IntPtr hwnd, uint flags);
-"@ -Name Foreground -Namespace Trigger
+"@
+    Add-Type -MemberDefinition $native -Name Foreground -Namespace Trigger
     $handle = [IntPtr]::new([Int64]$Window)
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
     $scope = [System.Windows.Automation.TreeScope]::Descendants
