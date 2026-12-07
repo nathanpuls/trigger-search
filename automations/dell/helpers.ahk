@@ -56,11 +56,14 @@ if DryRun {
         fn.Call()
         if Steps.Length = 0
             ExitApp 1
-        if action = "blueprint-chart" && (Steps.Length != 4
-            || Steps[1][1] != "Invoke" || Steps[1][2] != "New appointment"
-            || Steps[2][1] != "Invoke" || Steps[2][2] != "Record live appointment"
-            || Steps[3][1] != "Invoke" || Steps[3][2] != "Telehealth"
-            || Steps[4][1] != "Verify" || Steps[4][2] != "Share telehealth audio + begin recording")
+        if action = "blueprint-chart" && (Steps.Length != 7
+            || Steps[1][1] != "Send" || Steps[1][2] != "{Tab 4}"
+            || Steps[2][1] != "VerifyFocus" || Steps[2][2] != "New appointment"
+            || Steps[3][1] != "Send" || Steps[3][2] != "{Down}"
+            || Steps[4][1] != "VerifyFocus" || Steps[4][2] != "Record live appointment"
+            || Steps[5][1] != "Send" || Steps[5][2] != "{Enter}"
+            || Steps[6][1] != "Select" || Steps[6][2] != "Telehealth"
+            || Steps[7][1] != "Verify" || Steps[7][2] != "Share telehealth audio + begin recording")
             ExitApp 1
         if action = "launch-advancedmd" && (Steps[1][1] != "Open"
             || Steps[1][2] != AMDStartupUrl() || Steps.Length != 2)
@@ -449,7 +452,8 @@ Blueprint() {
 BlueprintChartTelehealth() {
     global DryRun, Steps, TargetHwnd
     if DryRun {
-        BlueprintChartSequence((label, activate) => Steps.Push([activate ? "Invoke" : "Verify", label]))
+        BlueprintChartKeys((keys) => Steps.Push(["Send", keys]), (name) => Steps.Push(["VerifyFocus", name]))
+        Steps.Push(["Select", "Telehealth"], ["Verify", "Share telehealth audio + begin recording"])
         return
     }
     if A_PtrSize != 8 || !WinActive("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe ahk_id " TargetHwnd) {
@@ -478,37 +482,86 @@ BlueprintChartTelehealth() {
         }
         if !verifiedOrigin
             throw Error("Active Blueprint tab was not verified.")
-        BlueprintChartSequence((name, activate) => BlueprintChartStep(uia, root, name, activate, &label))
+        label := "moving from Search to New appointment"
+        BlueprintChartKeys(
+            (keys) => BlueprintChartSend(root, addressCondition, keys),
+            (name) => BlueprintChartCheckFocus(uia, name, &label))
+        label := "choosing Telehealth"
+        BlueprintChartStep(uia, root, "Telehealth", true, &label)
+        BlueprintChartStep(uia, root, "Share telehealth audio + begin recording", false, &label)
         TrayTip "Telehealth is ready. Review the patient and start recording yourself.", "Trigger Search"
     } catch {
-        TrayTip "Blueprint stopped at: " label ". Continue manually.", "Trigger Search"
+        MsgBox "Blueprint stopped at: " label ". No recording started.", "Trigger Search", "Icon!"
     }
 }
 
-BlueprintChartSequence(step) {
-    step.Call("New appointment", true)
-    step.Call("Record live appointment", true)
-    step.Call("Telehealth", true)
-    step.Call("Share telehealth audio + begin recording", false)
+BlueprintChartKeys(sendKeys, verifyFocus) {
+    ; The clinician has just selected the chart in Search. Tabbing is
+    ; harmless; verify the focused control before sending either action key.
+    sendKeys.Call("{Tab 4}")
+    verifyFocus.Call("New appointment")
+    sendKeys.Call("{Down}")
+    verifyFocus.Call("Record live appointment")
+    sendKeys.Call("{Enter}")
+}
+
+BlueprintChartSend(root, addressCondition, keys) {
+    CheckTarget()
+    if !BlueprintChartOrigin(root, addressCondition)
+        throw Error("Blueprint origin changed.")
+    S keys, "SendEvent"
+}
+
+BlueprintChartCheckFocus(uia, expected, &label) {
+    label := "checking keyboard focus on " expected
+    deadline := A_TickCount + 1500
+    while A_TickCount < deadline {
+        CheckTarget()
+        p := 0
+        ComCall 8, uia, "ptr*", &p ; GetFocusedElement
+        if p {
+            item := ComValue(13, p, 1)
+            bstr := 0
+            role := 0
+            ComCall 21, item, "int*", &role
+            try {
+                ComCall 23, item, "ptr*", &bstr ; CurrentName
+                if bstr && StrCompare(Trim(StrGet(bstr, "UTF-16")), expected, false) = 0
+                    && (role = 50000 || role = 50011 || role = 50031 || role = 50005)
+                    return
+            } finally {
+                if bstr
+                    DllCall "oleaut32\SysFreeString", "ptr", bstr
+            }
+        }
+        Sleep 90
+    }
+    throw Error("Expected Blueprint keyboard focus not found.")
 }
 
 BlueprintChartStep(uia, root, name, activate, &label) {
     label := name
     deadline := A_TickCount + 3500
     nameCondition := BlueprintUiaCondition(uia, 30005, name)
-    documentCondition := BlueprintUiaCondition(uia, 30003, 50030)
     addressCondition := BlueprintUiaCondition(uia, 30005, "Address and search bar")
+    inpatientCondition := BlueprintUiaCondition(uia, 30005, "In-person")
+    alternateInPerson := BlueprintUiaCondition(uia, 30005, "In person")
+    actionRoles := [50000, 50005, 50007, 50013, 50019, 50031]
+    labelRoles := [50020, 50025, 50026]
     while A_TickCount < deadline {
         CheckTarget()
         if !BlueprintChartOrigin(root, addressCondition) {
             Sleep 125
             continue
         }
-        docs := BlueprintUiaFind(root, documentCondition, [50030], false)
-        if docs.Length > 1
-            throw Error("Expected Blueprint control unavailable.")
-        if docs.Length = 1 {
-            matches := BlueprintUiaFind(docs[1], nameCondition, [50000, 50005, 50007, 50013, 50019])
+        ; Only look for Telehealth once its sibling mode is visible.
+        if !activate || BlueprintUiaFind(root, inpatientCondition, actionRoles).Length
+            || BlueprintUiaFind(root, inpatientCondition, labelRoles).Length
+            || BlueprintUiaFind(root, alternateInPerson, actionRoles).Length
+            || BlueprintUiaFind(root, alternateInPerson, labelRoles).Length {
+            matches := BlueprintUiaFind(root, nameCondition, actionRoles)
+            if !matches.Length
+                matches := BlueprintUiaFind(root, nameCondition, labelRoles)
             if matches.Length > 1
                 throw Error("Expected Blueprint control unavailable.")
             if matches.Length = 1 {
@@ -518,27 +571,52 @@ BlueprintChartStep(uia, root, name, activate, &label) {
                 if !BlueprintChartOrigin(root, addressCondition)
                     throw Error("Expected Blueprint control unavailable.")
                 CheckTarget()
-                control := matches[1]
-                pattern := BlueprintUiaPattern(control, 10000, "{FB377FBE-8EA6-46D5-9C73-6499642D3059}")
-                if pattern
-                    ComCall 3, pattern ; Invoke
-                else {
-                    if name != "Telehealth"
-                        throw Error("Expected Blueprint control unavailable.")
-                    pattern := BlueprintUiaPattern(control, 10010, "{A8EFA66A-0FDA-421A-9194-38021F3578EA}")
-                    if !pattern
-                        throw Error("Expected Blueprint control unavailable.")
-                    selected := 0
-                    ComCall 6, pattern, "int*", &selected
-                    if !selected
-                        ComCall 3, pattern ; SelectionItem.Select
-                }
+                BlueprintChooseMode(uia, root, addressCondition, matches[1])
                 return
             }
         }
         Sleep 125
     }
     throw Error("Expected Blueprint control unavailable.")
+}
+
+BlueprintChooseMode(uia, root, addressCondition, control) {
+    walkerPtr := 0
+    ComCall 16, uia, "ptr*", &walkerPtr ; RawViewWalker
+    walker := walkerPtr ? ComValue(13, walkerPtr, 1) : 0
+    ; Some cards expose their label as Text, with the action on its parent.
+    ; Only ascend from that label, and only act on a button-like control.
+    Loop 4 {
+        role := 0
+        ComCall 21, control, "int*", &role
+        if role = 50000 || role = 50005 || role = 50007 || role = 50013 || role = 50019 || role = 50031 {
+            if !BlueprintChartOrigin(root, addressCondition)
+                break
+            CheckTarget()
+            pattern := BlueprintUiaPattern(control, 10000, "{FB377FBE-8EA6-46D5-9C73-6499642D3059}")
+            if pattern {
+                ComCall 3, pattern
+                return
+            }
+            pattern := BlueprintUiaPattern(control, 10010, "{A8EFA66A-0FDA-421A-9194-38021F3578EA}")
+            if pattern {
+                selected := 0
+                ComCall 6, pattern, "int*", &selected
+                if !selected
+                    ComCall 3, pattern
+                return
+            }
+            break
+        }
+        if !walker || (role != 50020 && role != 50025 && role != 50026)
+            break
+        parent := 0
+        ComCall 3, walker, "ptr", control, "ptr*", &parent ; GetParentElement
+        if !parent
+            break
+        control := ComValue(13, parent, 1)
+    }
+    throw Error("Telehealth label had no supported selectable control.")
 }
 
 BlueprintUiaCondition(uia, propertyId, value) {
