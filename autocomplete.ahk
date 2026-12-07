@@ -3,7 +3,7 @@
 Persistent
 
 ; Trigger Search Windows client
-global AppVersion := "0.16.32"
+global AppVersion := "0.16.33"
 
 SendMode "Input"
 SetTitleMatchMode 2
@@ -177,6 +177,34 @@ if SelfTesting {
 !a::RunAutomation("dell.launch-advancedmd")
 #HotIf !SelfTesting && WinActive("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe")
 !b::StartBlueprintChartShortcut()
+!v:: {
+    KeyWait "Alt"
+    SetKeyDelay 80, 15
+    Sleep 80
+    SendEvent "{Tab 5}"
+    Sleep 100
+    SendEvent "{Enter}"
+    Sleep 250
+    SendEvent "{Down 3}"
+    Sleep 100
+    SendEvent "{Enter}"
+    Sleep 250
+    SendEvent "{Tab}"
+    Sleep 100
+    SendText "30"
+    Sleep 100
+    SendEvent "{Tab 15}"
+    Sleep 100
+    SendEvent "{Enter}"
+    Sleep 250
+    SendEvent "{Tab 8}"
+    Sleep 100
+    SendEvent "{Delete}"
+    Sleep 100
+    SendEvent "{Up}"
+    Sleep 100
+    SendEvent "{Enter}"
+}
 #HotIf !SelfTesting && AutomationShortcutEnabled("dell.mse-navigation")
 !q::RunAutomation("dell.mse-navigation")
 #HotIf !SelfTesting && AutomationShortcutEnabled("dell.plan-navigation")
@@ -3869,8 +3897,10 @@ TestWorkspaceEnabledMask() {
     }
 }
 StartBlueprintChartShortcut() {
+    target := WinActive("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe")
     KeyWait "b"
-    if !WinActive("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe")
+    KeyWait "Alt"
+    if !target || !WinActive("ahk_id " target)
         return
     if !AutomationShortcutEnabled("dell.blueprint-chart") {
         TrayTip "Blueprint shortcut is unavailable. Check that Trigger Search is refreshed and the automation is enabled.", "Trigger Search"
