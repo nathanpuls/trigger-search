@@ -509,7 +509,9 @@ BlueprintChartSend(root, addressCondition, keys) {
     CheckTarget()
     if !BlueprintChartOrigin(root, addressCondition)
         throw Error("Blueprint origin changed.")
+    SetKeyDelay 90, 20
     S keys, "SendEvent"
+    Sleep 120
 }
 
 BlueprintChartCheckFocus(uia, expected, &label) {
@@ -541,13 +543,13 @@ BlueprintChartCheckFocus(uia, expected, &label) {
 
 BlueprintChartStep(uia, root, name, activate, &label) {
     label := name
-    deadline := A_TickCount + 3500
+    deadline := A_TickCount + 5500
     nameCondition := BlueprintUiaCondition(uia, 30005, name)
     addressCondition := BlueprintUiaCondition(uia, 30005, "Address and search bar")
     inpatientCondition := BlueprintUiaCondition(uia, 30005, "In-person")
     alternateInPerson := BlueprintUiaCondition(uia, 30005, "In person")
     actionRoles := [50000, 50005, 50007, 50013, 50019, 50031]
-    labelRoles := [50020, 50025, 50026]
+    labelRoles := [50020, 50025, 50026, 50033]
     while A_TickCount < deadline {
         CheckTarget()
         if !BlueprintChartOrigin(root, addressCondition) {
@@ -571,6 +573,7 @@ BlueprintChartStep(uia, root, name, activate, &label) {
                 if !BlueprintChartOrigin(root, addressCondition)
                     throw Error("Expected Blueprint control unavailable.")
                 CheckTarget()
+                label := "selecting the Telehealth text"
                 BlueprintChooseMode(uia, root, addressCondition, matches[1])
                 return
             }
@@ -584,8 +587,8 @@ BlueprintChooseMode(uia, root, addressCondition, control) {
     walkerPtr := 0
     ComCall 16, uia, "ptr*", &walkerPtr ; RawViewWalker
     walker := walkerPtr ? ComValue(13, walkerPtr, 1) : 0
-    ; Some cards expose their label as Text, with the action on its parent.
-    ; Only ascend from that label, and only act on a button-like control.
+    ; The live label is a paragraph inside the option, not the button itself.
+    anchor := control
     Loop 4 {
         role := 0
         ComCall 21, control, "int*", &role
@@ -608,7 +611,7 @@ BlueprintChooseMode(uia, root, addressCondition, control) {
             }
             break
         }
-        if !walker || (role != 50020 && role != 50025 && role != 50026)
+        if !walker || (role != 50020 && role != 50025 && role != 50026 && role != 50033)
             break
         parent := 0
         ComCall 3, walker, "ptr", control, "ptr*", &parent ; GetParentElement
@@ -616,7 +619,39 @@ BlueprintChooseMode(uia, root, addressCondition, control) {
             break
         control := ComValue(13, parent, 1)
     }
-    throw Error("Telehealth label had no supported selectable control.")
+    ; If Chrome does not expose Invoke on the card, hit-test the exact
+    ; Telehealth paragraph and click only if that same element owns the point.
+    BlueprintClickModeText(uia, root, addressCondition, anchor)
+}
+
+BlueprintClickModeText(uia, root, addressCondition, labelElement) {
+    point := Buffer(8, 0)
+    clickable := 0
+    try ComCall 84, labelElement, "ptr", point, "int*", &clickable ; GetClickablePoint
+    if !clickable {
+        rect := Buffer(16, 0)
+        ComCall 43, labelElement, "ptr", rect ; CurrentBoundingRectangle
+        left := NumGet(rect, 0, "int"), top := NumGet(rect, 4, "int")
+        right := NumGet(rect, 8, "int"), bottom := NumGet(rect, 12, "int")
+        if right <= left || bottom <= top
+            throw Error("Telehealth text has no clickable area.")
+        NumPut "int", left + (right - left) // 2, "int", top + (bottom - top) // 2, point
+    }
+    x := NumGet(point, 0, "int"), y := NumGet(point, 4, "int")
+    CheckTarget()
+    if !BlueprintChartOrigin(root, addressCondition)
+        throw Error("Blueprint origin changed.")
+    hitPtr := 0
+    ComCall 7, uia, "int64", NumGet(point, 0, "int64"), "ptr*", &hitPtr ; ElementFromPoint, x64 POINT
+    if !hitPtr
+        throw Error("Telehealth text was not under the click point.")
+    hit := ComValue(13, hitPtr, 1), same := 0
+    ComCall 3, uia, "ptr", labelElement, "ptr", hit, "int*", &same ; CompareElements
+    if !same
+        throw Error("Telehealth text was not under the click point.")
+    CheckTarget()
+    CoordMode "Mouse", "Screen"
+    Click x, y
 }
 
 BlueprintUiaCondition(uia, propertyId, value) {
