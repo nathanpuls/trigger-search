@@ -179,30 +179,30 @@ if SelfTesting {
 !b::StartBlueprintChartShortcut()
 !v:: {
     KeyWait "Alt"
-    SetKeyDelay 150, 30
-    Sleep 150
+    SetKeyDelay 80, 15
+    Sleep 80
     SendEvent "{Tab 5}"
-    Sleep 200
+    Sleep 100
     SendEvent "{Enter}"
-    Sleep 400
+    Sleep 250
     SendEvent "{Down 3}"
-    Sleep 200
+    Sleep 100
     SendEvent "{Enter}"
-    Sleep 400
+    Sleep 250
     SendEvent "{Tab}"
-    Sleep 200
+    Sleep 100
     SendText "30"
-    Sleep 200
+    Sleep 100
     SendEvent "{Tab 15}"
-    Sleep 200
+    Sleep 100
     SendEvent "{Enter}"
-    Sleep 400
+    Sleep 250
     SendEvent "{Tab 8}"
-    Sleep 200
+    Sleep 100
     SendEvent "{Delete}"
-    Sleep 200
+    Sleep 100
     SendEvent "{Up}"
-    Sleep 200
+    Sleep 100
     SendEvent "{Enter}"
 }
 #HotIf !SelfTesting && AutomationShortcutEnabled("dell.mse-navigation")
