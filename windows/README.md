@@ -265,3 +265,6 @@ After the script works normally:
 - This is a prototype. Exit it from the green H tray icon if anything behaves
   unexpectedly.
 
+### Blueprint telehealth trial (0.16.27)
+
+In F6, choose a locally listed patient, then **Prepare Blueprint telehealth**. With the expected screens, it searches Blueprint, opens the matching result, selects New appointment → Record live appointment → Telehealth, and prepares Screen 1 with system audio. It never presses final **Share**. Continue manually if any control or patient match cannot be verified. First test as much as your approved test setup supports; the clinical and sharing screens are not covered by the automated Windows tests. To disable the option, set `blueprintPreview=0` under `[patients]` in local `settings.ini`. Existing Alt+B is unchanged. Use the managed Rollback command to return to the previous release.
