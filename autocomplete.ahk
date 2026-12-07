@@ -3,7 +3,7 @@
 Persistent
 
 ; Trigger Search Windows client
-global AppVersion := "0.16.36"
+global AppVersion := "0.16.37"
 
 SendMode "Input"
 SetTitleMatchMode 2
@@ -3880,7 +3880,6 @@ StartBlueprintChartShortcut() {
         TrayTip "Blueprint shortcut is unavailable. Check that Trigger Search is refreshed and the automation is enabled.", "Trigger Search"
         return
     }
-    TrayTip "Alt+B received. Checking the active Chrome tab.", "Trigger Search"
     RunAutomation("dell.blueprint-chart")
 }
 RunAutomation(scriptId, choice := 0) {
