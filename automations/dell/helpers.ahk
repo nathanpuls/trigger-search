@@ -471,7 +471,9 @@ BlueprintChartTelehealth() {
         return
     }
     if A_PtrSize != 8 || !WinActive("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe ahk_id " TargetHwnd) {
-        TrayTip "Open the correct patient chart in Blueprint before running this shortcut.", "Trigger Search"
+        ToolTip "Open the correct patient chart in Chrome before using Alt+B.", 16, 16
+        Sleep 4000
+        ToolTip
         return
     }
     label := "Blueprint in Chrome"
@@ -511,24 +513,28 @@ BlueprintChartTelehealth() {
             () => BlueprintChartFocusMatches(uia, "Share telehealth audio + begin recording"))
         BlueprintShowStep(&label, "waiting for Chrome’s sharing picker")
         picker := 0
-        deadline := A_TickCount + 5500
+        deadline := A_TickCount + 7000
+        seenChrome := false
         while A_TickCount < deadline && !picker {
             hwnd := BlueprintPickerOwner()
-            if hwnd
-                picker := BlueprintFindSharePicker(uia, hwnd)
+            if hwnd {
+                seenChrome := true
+                try picker := BlueprintFindSharePicker(uia)
+            }
             if !picker
-                Sleep 150
+                Sleep 200
         }
-        if !picker
+        if !picker {
+            label := seenChrome ? "finding the Chrome picker controls" : "waiting for the original Chrome window"
             throw Error("Chrome picker was not verified.")
+        }
         BlueprintPickerKeys(
             (stage, keys) => BlueprintPickerSend(hwnd, stage, keys, &label),
             () => BlueprintCheckAudioFocus(uia, picker, hwnd, &label),
             () => BlueprintSubmitShare(uia, picker, hwnd, &label))
-        TrayTip "Sent Enter to Chrome Share. Verify Blueprint is recording.", "Trigger Search"
     } catch {
-        ToolTip
-        MsgBox "Blueprint stopped at: " label ". Check Blueprint before retrying.", "Trigger Search", "Icon!"
+        ToolTip "Blueprint stopped at: " label ". Check Blueprint before retrying.", 16, 16
+        Sleep 8000
     } finally {
         ToolTip
     }
@@ -585,39 +591,53 @@ BlueprintPickerOwner() {
     hwnd := DllCall("GetForegroundWindow", "ptr")
     if !hwnd || !TargetHwnd
         return 0
-    if hwnd != TargetHwnd && DllCall("GetAncestor", "ptr", hwnd, "uint", 3, "ptr") != TargetHwnd
-        return 0
+    if hwnd != TargetHwnd {
+        targetOwner := DllCall("GetAncestor", "ptr", TargetHwnd, "uint", 3, "ptr")
+        if !targetOwner || DllCall("GetAncestor", "ptr", hwnd, "uint", 3, "ptr") != targetOwner
+            return 0
+    }
     if WinGetPID("ahk_id " hwnd) != WinGetPID("ahk_id " TargetHwnd)
         return 0
     return hwnd
 }
 
-BlueprintFindSharePicker(uia, hwnd) {
-    p := 0
-    ComCall 6, uia, "ptr", hwnd, "ptr*", &p
+BlueprintFindSharePicker(uia) {
+    ; Start at the current native focus, not a localized or origin-dependent title.
+    p := 0, w := 0
+    ComCall 8, uia, "ptr*", &p ; GetFocusedElement
     if !p
         return 0
-    root := ComValue(13, p, 1)
-    names := ["Choose what to share", "Choose what you want to share", "Share your screen",
-        "Choose what to share with clinician.blueprint.ai", "Choose what to share with Blueprint"]
-    matches := []
-    for name in names {
-        condition := BlueprintUiaCondition(uia, 30005, name)
-        for candidate in BlueprintUiaFind(root, condition, [50032, 50033, 50026], false) {
-            if BlueprintPickerIsNative(uia, candidate) && BlueprintFindPickerControl(uia, candidate, "Entire screen", false)
-                matches.Push(candidate)
-        }
+    candidate := ComValue(13, p, 1)
+    if !BlueprintPickerIsNative(uia, candidate)
+        return 0
+    ComCall 16, uia, "ptr*", &w ; RawViewWalker
+    if !w
+        return 0
+    walker := ComValue(13, w, 1)
+    Loop 12 {
+        role := 0
+        ComCall 21, candidate, "int*", &role
+        if role = 50030
+            return 0
+        if A_Index > 1 && BlueprintPickerControlsMatch(uia, candidate)
+            return candidate
+        p := 0
+        ComCall 3, walker, "ptr", candidate, "ptr*", &p ; GetParentElement
+        if !p
+            break
+        candidate := ComValue(13, p, 1)
     }
-    if matches.Length = 1
-        return matches[1]
-    if !matches.Length && BlueprintPickerTitleAllowed(BlueprintPickerName(root))
-        && BlueprintPickerIsNative(uia, root) && BlueprintFindPickerControl(uia, root, "Entire screen", false)
-        return root
     return 0
 }
 
-BlueprintPickerTitleAllowed(name) {
-    return RegExMatch(name, "i)^(?:Choose what (?:you want )?to share(?: with (?:clinician[.]blueprint[.]ai|Blueprint))?|Share your screen)$")
+BlueprintPickerControlsMatch(uia, picker) {
+    ; Share can be disabled until a screen is chosen. Its presence and the
+    ; other controls identify the dialog; the final action checks enabledness.
+    return !!BlueprintFindPickerControl(uia, picker, "Entire screen", false)
+        && !!BlueprintFindPickerControl(uia, picker, "Cancel", false)
+        && !!BlueprintFindPickerControl(uia, picker, "Share", false)
+        && (!!BlueprintFindPickerControl(uia, picker, "Window", false)
+            || !!BlueprintFindPickerControl(uia, picker, "Chrome Tab", false))
 }
 
 BlueprintPickerName(element) {
@@ -652,8 +672,11 @@ BlueprintPickerIsNative(uia, element) {
 }
 
 BlueprintFindPickerControl(uia, picker, name, enabled := true) {
-    names := name = "System audio" ? ["Also share system audio", "Share system audio", "Share with system audio"] : [name]
-    roles := name = "Share" ? [50000] : [50000, 50002, 50007, 50013, 50019, 50025, 50026]
+    names := name = "System audio"
+        ? ["Share with system audio", "Also share system audio", "Share system audio", "Also share all audio output"]
+        : [name]
+    roles := (name = "Share" || name = "Cancel") ? [50000]
+        : [50000, 50002, 50007, 50013, 50019, 50025, 50026]
     matches := []
     for text in names {
         condition := BlueprintUiaCondition(uia, 30005, text)
@@ -703,12 +726,18 @@ BlueprintCheckAudioFocus(uia, picker, hwnd, &label) {
     audio := BlueprintFindPickerControl(uia, picker, "System audio")
     if !BlueprintPickerHasFocus(uia, audio)
         throw Error("System audio is not focused.")
-    return !BlueprintPickerChoiceOn(BlueprintPickerPattern(uia, picker, "System audio"), "System audio")
+    pattern := BlueprintPickerPattern(uia, picker, "System audio")
+    if !pattern {
+        label := "reading whether system audio is on"
+        throw Error("System audio state is unavailable.")
+    }
+    ; Space toggles the focused checkbox without invoking a dialog default.
+    return !BlueprintPickerChoiceOn(pattern, "System audio")
 }
 
 BlueprintSubmitShare(uia, picker, hwnd, &label) {
     BlueprintShowStep(&label, "rechecking Screen 1 and system audio before Share")
-    if BlueprintPickerOwner() != hwnd || !BlueprintPickerTitleAllowed(BlueprintPickerName(picker))
+    if BlueprintPickerOwner() != hwnd || !BlueprintPickerControlsMatch(uia, picker)
         throw Error("Chrome picker changed.")
     for name in ["Entire screen", "Screen 1", "System audio"] {
         label := "verifying " name " before the final Enter"
