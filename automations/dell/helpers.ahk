@@ -14,7 +14,7 @@ global HelperActions := Map(
     "mse", Mse, "mse-fast", MseFast, "follow-up-mse", FollowUpMse,
     "sid", Sid, "plan-navigation", PlanNavigation, "mse-navigation", MseNavigation,
     "hpi", Hpi, "launch-advancedmd", LaunchAdvancedMD, "morning-startup", MorningStartup,
-    "blueprint", Blueprint, "it-ticket", ItTicket, "schedule-email", ScheduleEmail,
+    "blueprint", Blueprint, "blueprint-chart", BlueprintChartTelehealth, "it-ticket", ItTicket, "schedule-email", ScheduleEmail,
     "copilot", Copilot, "espanso", Espanso, "copy-back", CopyBack, "join-zoom", JoinZoom,
     "end-zoom", EndZoom, "teams-call-clipboard", TeamsCallClipboard,
     "workspace-start", StartDayWorkspace, "open-teams", OpenTeams, "close-apps", CloseApplications,
@@ -29,6 +29,12 @@ if DryRun {
     TestGeneralChromeSelection()
     TestWorkspaceAutomation()
     TestClipboardPhoneNumber()
+    if !BlueprintChartAddressAllowed("clinician.blueprint.ai/sessions")
+        || !BlueprintChartAddressAllowed("https://clinician.blueprint.ai/patient/example")
+        || BlueprintChartAddressAllowed("https://clinician.blueprint.ai/login?next=/sessions")
+        || BlueprintChartAddressAllowed("https://clinician.blueprint.ai.example/sessions")
+        || BlueprintChartAddressAllowed("http://clinician.blueprint.ai/sessions")
+        ExitApp 1
     if !IsAdvancedMDEhrTitle("AdvancedMD-EHR - Google Chrome")
         || !IsAdvancedMDEhrTitle("AdvancedMD - EHR")
         || !IsAdvancedMDEhrTitle("advancedmd – ehr")
@@ -49,6 +55,12 @@ if DryRun {
         Steps := []
         fn.Call()
         if Steps.Length = 0
+            ExitApp 1
+        if action = "blueprint-chart" && (Steps.Length != 4
+            || Steps[1][1] != "Invoke" || Steps[1][2] != "New appointment"
+            || Steps[2][1] != "Invoke" || Steps[2][2] != "Record live appointment"
+            || Steps[3][1] != "Invoke" || Steps[3][2] != "Telehealth"
+            || Steps[4][1] != "Verify" || Steps[4][2] != "Share telehealth audio + begin recording")
             ExitApp 1
         if action = "launch-advancedmd" && (Steps[1][1] != "Open"
             || Steps[1][2] != AMDStartupUrl() || Steps.Length != 2)
@@ -431,6 +443,184 @@ Blueprint() {
     PauseFor 500
     S "{Enter}"
 }
+; The chart is already selected by the clinician. No clipboard, directory,
+; PowerShell, navigation, or screen sharing is involved in this shortcut.
+BlueprintChartTelehealth() {
+    global DryRun, Steps, TargetHwnd
+    if DryRun {
+        BlueprintChartSequence((label, activate) => Steps.Push([activate ? "Invoke" : "Verify", label]))
+        return
+    }
+    if A_PtrSize != 8 || !WinActive("Blueprint ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe ahk_id " TargetHwnd) {
+        TrayTip "Open the correct patient chart in Blueprint before running this shortcut.", "Trigger Search"
+        return
+    }
+    label := "Blueprint in Chrome"
+    try {
+        uia := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
+        rootPtr := 0
+        ComCall 6, uia, "ptr", TargetHwnd, "ptr*", &rootPtr ; ElementFromHandle
+        if !rootPtr
+            throw Error("Expected Blueprint control unavailable.")
+        root := ComValue(13, rootPtr, 1)
+        BlueprintChartSequence((name, activate) => BlueprintChartStep(uia, root, name, activate, &label))
+        TrayTip "Telehealth is ready. Review the patient and start recording yourself.", "Trigger Search"
+    } catch {
+        TrayTip "Blueprint stopped at: " label ". Continue manually.", "Trigger Search"
+    }
+}
+
+BlueprintChartSequence(step) {
+    step.Call("New appointment", true)
+    step.Call("Record live appointment", true)
+    step.Call("Telehealth", true)
+    step.Call("Share telehealth audio + begin recording", false)
+}
+
+BlueprintChartStep(uia, root, name, activate, &label) {
+    label := name
+    deadline := A_TickCount + 3500
+    nameCondition := BlueprintUiaCondition(uia, 30005, name)
+    documentCondition := BlueprintUiaCondition(uia, 30003, 50030)
+    addressCondition := BlueprintUiaCondition(uia, 30005, "Address and search bar")
+    while A_TickCount < deadline {
+        CheckTarget()
+        if !BlueprintChartOrigin(root, addressCondition) {
+            Sleep 125
+            continue
+        }
+        docs := BlueprintUiaFind(root, documentCondition, [50030], false)
+        if docs.Length > 1
+            throw Error("Expected Blueprint control unavailable.")
+        if docs.Length = 1 {
+            matches := BlueprintUiaFind(docs[1], nameCondition, [50000, 50005, 50007, 50013, 50019])
+            if matches.Length > 1
+                throw Error("Expected Blueprint control unavailable.")
+            if matches.Length = 1 {
+                if !activate
+                    return
+                CheckTarget()
+                if !BlueprintChartOrigin(root, addressCondition)
+                    throw Error("Expected Blueprint control unavailable.")
+                CheckTarget()
+                control := matches[1]
+                pattern := BlueprintUiaPattern(control, 10000, "{FB377FBE-8EA6-46D5-9C73-6499642D3059}")
+                if pattern
+                    ComCall 3, pattern ; Invoke
+                else {
+                    if name != "Telehealth"
+                        throw Error("Expected Blueprint control unavailable.")
+                    pattern := BlueprintUiaPattern(control, 10010, "{A8EFA66A-0FDA-421A-9194-38021F3578EA}")
+                    if !pattern
+                        throw Error("Expected Blueprint control unavailable.")
+                    selected := 0
+                    ComCall 6, pattern, "int*", &selected
+                    if !selected
+                        ComCall 3, pattern ; SelectionItem.Select
+                }
+                return
+            }
+        }
+        Sleep 125
+    }
+    throw Error("Expected Blueprint control unavailable.")
+}
+
+BlueprintUiaCondition(uia, propertyId, value) {
+    ; On Windows x64 the native ABI passes the 24-byte VARIANT by address.
+    variant := Buffer(24, 0)
+    bstr := 0
+    if Type(value) = "String" {
+        bstr := DllCall("oleaut32\SysAllocString", "wstr", value, "ptr")
+        if !bstr
+            throw Error("Expected Blueprint control unavailable.")
+        NumPut "ushort", 8, variant
+        NumPut "ptr", bstr, variant, 8
+    } else {
+        NumPut "ushort", 3, variant
+        NumPut "int", value, variant, 8
+    }
+    result := 0
+    try {
+        ComCall 24, uia, "int", propertyId, "ptr", variant, "int", bstr ? 1 : 0, "ptr*", &result ; CreatePropertyConditionEx
+        if !result
+            throw Error("Expected Blueprint control unavailable.")
+        return ComValue(13, result, 1)
+    } finally {
+        if bstr
+            DllCall "oleaut32\SysFreeString", "ptr", bstr
+    }
+}
+
+BlueprintUiaFind(parent, condition, roles, requireEnabled := true) {
+    collection := 0
+    ComCall 6, parent, "int", 4, "ptr", condition, "ptr*", &collection ; FindAll(Descendants)
+    matches := []
+    if !collection
+        return matches
+    items := ComValue(13, collection, 1)
+    length := 0
+    ComCall 3, items, "int*", &length
+    if length > 30
+        throw Error("Expected Blueprint control unavailable.")
+    Loop length {
+        element := 0
+        ComCall 4, items, "int", A_Index - 1, "ptr*", &element
+        if !element
+            continue
+        item := ComValue(13, element, 1)
+        offscreen := 1, enabled := 0, role := 0
+        ComCall 38, item, "int*", &offscreen
+        ComCall 21, item, "int*", &role
+        ComCall 28, item, "int*", &enabled
+        if offscreen || (requireEnabled && !enabled)
+            continue
+        for expected in roles {
+            if role = expected {
+                matches.Push(item)
+                break
+            }
+        }
+    }
+    return matches
+}
+
+BlueprintUiaPattern(element, id, iid) {
+    guid := Buffer(16)
+    if DllCall("ole32\CLSIDFromString", "wstr", iid, "ptr", guid, "int") != 0
+        throw Error("Expected Blueprint control unavailable.")
+    p := 0
+    try ComCall 14, element, "int", id, "ptr", guid, "ptr*", &p ; GetCurrentPatternAs
+    return p ? ComValue(13, p, 1) : 0
+}
+
+BlueprintChartOrigin(root, condition) {
+    addresses := BlueprintUiaFind(root, condition, [50004])
+    if addresses.Length != 1
+        return false
+    address := addresses[1]
+    focused := 1
+    ComCall 26, address, "int*", &focused
+    if focused
+        return false
+    value := BlueprintUiaPattern(address, 10002, "{A94CD8B1-0844-4CD6-9D2D-640537AB39E9}")
+    if !value
+        return false
+    bstr := 0
+    try {
+        ComCall 4, value, "ptr*", &bstr ; IUIAutomationValuePattern.CurrentValue
+        return bstr && BlueprintChartAddressAllowed(StrGet(bstr, "UTF-16"))
+    } finally {
+        if bstr
+            DllCall "oleaut32\SysFreeString", "ptr", bstr
+    }
+}
+
+BlueprintChartAddressAllowed(address) {
+    return RegExMatch(address, "i)^(?:https://)?clinician[.]blueprint[.]ai(?:/[^\s]*)?$")
+        && !RegExMatch(address, "i)^(?:https://)?clinician[.]blueprint[.]ai/(?:login|signup|forgot-password)(?:[/?#]|$)")
+}
+
 ItTicket() {
     key := ConfigValue("TicketOfficeKey", "Enter the office key label used on IT tickets.")
     OpenUrl "https://sdpondemand.manageengine.com/app/itdesk/ui/requests/add?reqTemplate=151650000001347089", "ManageEngine"

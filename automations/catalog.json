@@ -102,6 +102,12 @@
     "dell.blueprint"
   ],
   [
+    "Prepare open Blueprint chart",
+    "blueprint chart",
+    "With the correct Blueprint chart open in Chrome, prepare telehealth without recording. Shortcut: Alt + Shift + B.",
+    "dell.blueprint-chart"
+  ],
+  [
     "Prepare IT ticket",
     "it, ticket",
     "Open and fill the Dell IT ticket template. Shortcut: None.",
@@ -152,7 +158,7 @@
   [
     "Join Zoom",
     "zoom, join zoom",
-    "Focus/open Zoom. Alt+Z; views Alt+2\u20136; Alt+arrows to move (two arrows for corners).",
+    "Focus/open Zoom. Alt+Z; views Alt+2–6; Alt+arrows to move (two arrows for corners).",
     "zoom.join"
   ],
   [
