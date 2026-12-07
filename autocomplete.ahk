@@ -3,7 +3,7 @@
 Persistent
 
 ; Trigger Search Windows client
-global AppVersion := "0.16.27"
+global AppVersion := "0.16.28"
 
 SendMode "Input"
 SetTitleMatchMode 2
@@ -4502,10 +4502,13 @@ LoadLocalPatients(pathOverride := "") {
         }
         LocalPatients := ParseLocalPatients(FileRead(path, "UTF-8"))
         LocalPatientStatus := "Patients: " LocalPatients.Length " (local)"
-    } catch {
-        ; Do not forward parse errors, file contents, names or IDs to diagnostics.
+    } catch PatientCsvError as problem {
         LocalPatients := []
-        LocalPatientStatus := "Patient directory unreadable; check CSV headers and rows"
+        ; Only fixed wording and the CSV row number, never content.
+        LocalPatientStatus := problem.Message
+    } catch {
+        LocalPatients := []
+        LocalPatientStatus := "Patient directory could not be read; check local file access"
     }
 }
 
@@ -4519,10 +4522,16 @@ LocalPatientFooter() {
     return (LocalPatientStatus != "" ? LocalPatientStatus "  •  " : "") "Ctrl+R  Refresh now"
 }
 
-PatientCsvWellFormed(csv) {
+class PatientCsvError extends Error {
+    __New(row, reason) {
+        super.__New("Patient CSV row " row ": " reason)
+    }
+}
+
+PatientCsvValidateQuotes(csv) {
     ; Validate quoting before using the shared CSV parser, which is intentionally
     ; permissive for snippets. A broken patient row must never combine records.
-    quoted := false, closed := false, atStart := true, index := 1
+    quoted := false, closed := false, atStart := true, index := 1, row := 1
     while index <= StrLen(csv) {
         char := SubStr(csv, index, 1)
         if quoted {
@@ -4533,38 +4542,40 @@ PatientCsvWellFormed(csv) {
                     quoted := false, closed := true
             }
         } else if char = "," || char = "`r" || char = "`n" {
+            if char = "`n"
+                row += 1
             closed := false, atStart := true
         } else if closed {
-            return false
+            throw PatientCsvError(row, "unexpected text after a closing quote")
         } else if char = Chr(34) {
             if !atStart
-                return false
+                throw PatientCsvError(row, "quote inside an unquoted field")
             quoted := true, atStart := false
         } else {
             atStart := false
         }
         index += 1
     }
-    return !quoted
+    if quoted
+        throw PatientCsvError(row, "missing closing quote")
 }
 
 ParseLocalPatients(csv) {
     csv := LTrim(csv, Chr(0xFEFF))
-    if !PatientCsvWellFormed(csv)
-        throw Error("Invalid local patient CSV quoting.")
+    PatientCsvValidateQuotes(csv)
     rows := ParseCsv(csv)
     if !rows.Length
-        throw Error("Local patient CSV requires headers.")
+        throw PatientCsvError(1, "missing the header row")
     columns := HeaderMap(rows[1])
     for header in ["mrn", "last name", "first name"] {
         if !columns.Has(header)
-            throw Error("Local patient CSV requires MRN, Last Name, First Name.")
+            throw PatientCsvError(1, "expected MRN, Last Name, First Name headers")
         occurrences := 0
         for value in rows[1]
             if StrLower(Trim(value)) = header
                 occurrences += 1
         if occurrences != 1
-            throw Error("Duplicate local patient CSV headers.")
+            throw PatientCsvError(1, "a required header appears twice")
     }
     records := [], seen := Map()
     seen.CaseSense := "On"
@@ -4577,19 +4588,19 @@ ParseLocalPatients(csv) {
         if blank
             continue
         if row.Length != rows[1].Length
-            throw Error("Invalid local patient CSV column count.")
+            throw PatientCsvError(A_Index + 1, "wrong number of fields; check commas")
         mrn := Trim(Cell(row, columns["mrn"]))
         last := Trim(Cell(row, columns["last name"]))
         first := Trim(Cell(row, columns["first name"]))
         if !RegExMatch(mrn, "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
             || first = "" || last = "" || StrLen(first) > 256 || StrLen(last) > 256
             || RegExMatch(first last, "[\x00-\x1F\x7F]")
-            throw Error("Invalid local patient CSV record.")
+            throw PatientCsvError(A_Index + 1, "invalid MRN or missing or invalid name")
         if seen.Has(mrn) {
             previous := seen[mrn]
             if StrCompare(previous.FirstName, first, true) != 0
                 || StrCompare(previous.LastName, last, true) != 0
-                throw Error("Conflicting duplicate local patient MRN.")
+                throw PatientCsvError(A_Index + 1, "an earlier row uses the same MRN with a different name")
             continue
         }
         label := last ", " first
@@ -4934,6 +4945,16 @@ TestLocalPatients() {
         csv := Chr(0xFEFF) header "00123,TestAlpha,TestFirst`r`n"
             . 'ABC9,"TestBeta, Jr.",Zoë' "`r`n00123,TestAlpha,TestFirst`r`n"
         parsed := ParseLocalPatients(csv)
+        synthetic := ParseLocalPatients(header "000000,PATIENT,TEST")
+        Assert synthetic.Length = 1 && StrCompare(synthetic[1].MRN, "000000", true) = 0,
+            "An all-zero test MRN must be accepted as text."
+        message := ""
+        try ParseLocalPatients(header "000000,PATIENT,TEST" Chr(10) "000000,OTHER,TEST")
+        catch PatientCsvError as problem
+            message := problem.Message
+        Assert InStr(message, "row 3") && InStr(message, "earlier row")
+            && !InStr(message, "000000") && !InStr(message, "OTHER"),
+            "CSV diagnostics must identify the bad row without exposing values."
         Assert parsed.Length = 2 && StrCompare(parsed[1].MRN, "00123", true) = 0,
             "Patient CSV must preserve leading zeroes and deduplicate identical MRNs."
         Assert parsed[2].LastName = "TestBeta, Jr." && parsed[2].FirstName = "Zoë",
