@@ -3,7 +3,7 @@
 Persistent
 
 ; Trigger Search Windows client
-global AppVersion := "0.16.26"
+global AppVersion := "0.16.27"
 
 SendMode "Input"
 SetTitleMatchMode 2
@@ -4657,7 +4657,7 @@ LocalPatientActions() {
         ActionChoice("patient.search-advancedmd", "Search on AdvancedMD",
             "Not connected yet: needs Chrome MRN-result setup", false),
         ActionChoice("patient.start-blueprint", "Prepare Blueprint telehealth",
-            PatientBlueprintPreviewEnabled() ? "Fill search only; review the patient in Blueprint"
+            PatientBlueprintPreviewEnabled() ? "Prepare telehealth; final Share remains manual"
                 : "Available only when the local Blueprint preview is enabled",
             PatientBlueprintPreviewEnabled()),
         ActionChoice("patient.call", "Call them",
@@ -4680,7 +4680,7 @@ FindCurrentLocalPatient(choice) {
 PatientBlueprintPreviewEnabled() {
     global SettingsPath, KeyboardTestMode, SelfTesting
     return !KeyboardTestMode && !SelfTesting
-        && IniRead(SettingsPath, "patients", "blueprintPreview", "0") = "1"
+        && IniRead(SettingsPath, "patients", "blueprintPreview", "1") = "1"
 }
 
 PrepareLocalPatientBlueprint(choice) {
@@ -4695,6 +4695,10 @@ PrepareLocalPatientBlueprint(choice) {
             TrayTip "Patient record changed or is unavailable. Search again.", "Trigger Search"
             return
         }
+        if !UniqueBlueprintName(patient) {
+            TrayTip "More than one local record has this name. Choose the chart manually.", "Trigger Search"
+            return
+        }
         existing := Map()
         for hwnd in WinGetList("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe")
             existing[hwnd] := true
@@ -4706,10 +4710,10 @@ PrepareLocalPatientBlueprint(choice) {
             if hwnd && !existing.Has(hwnd)
                 && WinGetProcessName("ahk_id " hwnd) = "chrome.exe"
                 && WinGetClass("ahk_id " hwnd) = "Chrome_WidgetWin_1" {
-                if BlueprintFillSearch(hwnd, patient.FirstName " " patient.LastName)
-                    TrayTip "Blueprint search filled. Verify the match before continuing.", "Trigger Search"
+                if BlueprintPrepareTelehealth(hwnd, patient.FirstName " " patient.LastName)
+                    TrayTip "Review the selected patient and screen, then click Share yourself.", "Trigger Search"
                 else
-                    TrayTip "Blueprint search could not be verified. Continue manually.", "Trigger Search"
+                    TrayTip "Blueprint stopped at a screen it could not verify. Continue manually.", "Trigger Search"
                 return
             }
             Sleep 100
@@ -4722,7 +4726,16 @@ PrepareLocalPatientBlueprint(choice) {
     }
 }
 
-BlueprintFillSearch(hwnd, name) {
+UniqueBlueprintName(patient) {
+    global LocalPatients
+    count := 0
+    for entry in LocalPatients
+        if StrCompare(entry.FirstName " " entry.LastName, patient.FirstName " " patient.LastName, false) = 0
+            count += 1
+    return count = 1
+}
+
+BlueprintPrepareTelehealth(hwnd, name) {
     ; Only a fixed script and numeric HWND enter the command line. The local
     ; name goes over anonymous stdin, not the clipboard, URL, logs, or files.
     static script := A_Temp "\trigger-blueprint-ui-" DllCall("GetCurrentProcessId") ".ps1"
@@ -4754,16 +4767,85 @@ try {
         if ($bars.Count -ne 1) { return $false }
         $value = $null
         if (-not $bars[0].TryGetCurrentPattern($valueId, [ref]$value)) { return $false }
-        return $value.Current.Value -match "^(?:https://)?clinician[.]blueprint[.]ai/sessions/?(?:[?#].*)?$"
+        return $value.Current.Value -match "^(?:https://)?clinician[.]blueprint[.]ai(?:/[^\s]*)?$"
+    }
+    function Get-Visible($parent, [string]$pattern) {
+        $parent.FindAll($scope, $condition) | Where-Object {
+            $_.Current.IsEnabled -and -not $_.Current.IsOffscreen -and
+            $_.Current.Name -match $pattern
+        }
+    }
+    function Invoke-Exact($parent, [string]$pattern) {
+        $matches = @(Get-Visible $parent $pattern | Where-Object {
+            $_.Current.ControlType -in @([System.Windows.Automation.ControlType]::Button,
+                [System.Windows.Automation.ControlType]::Hyperlink,
+                [System.Windows.Automation.ControlType]::ListItem,
+                [System.Windows.Automation.ControlType]::RadioButton,
+                [System.Windows.Automation.ControlType]::TabItem)
+        })
+        if ($matches.Count -gt 1) { throw "Ambiguous control" }
+        if ($matches.Count -ne 1) { return $false }
+        $action = $null
+        if ([Trigger.Foreground]::GetForegroundWindow() -ne $handle) { throw "Focus changed" }
+        if ($matches[0].TryGetCurrentPattern($invokeId, [ref]$action)) {
+            $action.Invoke()
+            return $true
+        }
+        $selectId = [System.Windows.Automation.SelectionItemPattern]::Pattern
+        if ($matches[0].TryGetCurrentPattern($selectId, [ref]$action)) {
+            if (-not $action.Current.IsSelected) { $action.Select() }
+            return $true
+        }
+        return $false
     }
     $openedSearch = $false
-    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+    $stage = 0
+    $entireScreen = $false
+    $screenSelected = $false
+    $namePattern = "^" + [regex]::Escape($name) + "$"
+    $steps = @($namePattern, "^New appointment$", "^Record live appointment$",
+        "^Telehealth$", "^Share telehealth audio\s*\+\s*Begin recording$")
+    for ($attempt = 0; $attempt -lt 40; $attempt++) {
         if ([Trigger.Foreground]::GetForegroundWindow() -ne $handle) { exit 1 }
-        if (Test-BlueprintOrigin) {
+        if ($stage -eq 6) {
+            # Work only inside the native Chrome picker. Never invoke Share.
+            $dialogs = @(Get-Visible $root "^Choose what to share$|^Choose what you want to share$" |
+                Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window -or
+                    $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Pane })
+            if ($dialogs.Count -eq 1) {
+                $dialog = $dialogs[0]
+                if (-not $entireScreen) { $entireScreen = Invoke-Exact $dialog "^Entire screen$" }
+                elseif (-not $screenSelected) { $screenSelected = Invoke-Exact $dialog "^Screen 1$" }
+                else {
+                    $audio = @(Get-Visible $dialog "^(?:Also share system audio|Share system audio|Share with system audio)$")
+                    if ($audio.Count -gt 1) { exit 1 }
+                    $toggle = $null
+                    if ($audio.Count -eq 1 -and $audio[0].TryGetCurrentPattern(
+                        [System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+                        if ([Trigger.Foreground]::GetForegroundWindow() -ne $handle) { exit 1 }
+                        if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::Off) {
+                            $toggle.Toggle()
+                        }
+                        if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) { exit 0 }
+                    }
+                }
+            }
+        } elseif (Test-BlueprintOrigin) {
             $docs = @($root.FindAll($scope, $condition) | Where-Object {
                 $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document -and -not $_.Current.IsOffscreen
             })
             if ($docs.Count -eq 1) {
+                if ($stage -gt 0) {
+                    # After selecting the exact result, verify the name is still
+                    # visible before opening New appointment. No fuzzy matching.
+                    if ($stage -ne 2 -or @(Get-Visible $docs[0] $namePattern).Count -gt 0) {
+                        if ((Test-BlueprintOrigin) -and (Invoke-Exact $docs[0] $steps[$stage - 1])) {
+                            $stage++
+                        }
+                    }
+                    Start-Sleep -Milliseconds 350
+                    continue
+                }
                 $controls = @($docs[0].FindAll($scope, $condition) | Where-Object {
                     $_.Current.IsEnabled -and -not $_.Current.IsOffscreen -and
                     $_.Current.Name -match "^Search(?: patients| clients)?$"
@@ -4774,7 +4856,9 @@ try {
                     if ($fields[0].TryGetCurrentPattern($valueId, [ref]$edit) -and -not $edit.Current.IsReadOnly) {
                         if ([Trigger.Foreground]::GetForegroundWindow() -ne $handle -or -not (Test-BlueprintOrigin)) { exit 1 }
                         $edit.SetValue($name)
-                        exit 0
+                        $stage = 1
+                        Start-Sleep -Milliseconds 500
+                        continue
                     }
                 }
                 if ($fields.Count -eq 0 -and -not $openedSearch) {
@@ -4813,7 +4897,7 @@ exit 1
     try {
         job.StdIn.WriteLine(hex)
         job.StdIn.Close()
-        deadline := A_TickCount + 15000
+        deadline := A_TickCount + 28000
         while job.Status = 0 && A_TickCount < deadline
             Sleep 100
         return job.Status != 0 && job.ExitCode = 0
@@ -4886,6 +4970,10 @@ TestLocalPatients() {
             "Patient names must not populate home or single-letter shortcut searches."
         RecentItems := []
         patient := LocalPatients[1]
+        Assert UniqueBlueprintName(patient), "A unique local name is eligible for the Blueprint preview."
+        LocalPatients.Push(patient.Clone())
+        Assert !UniqueBlueprintName(patient), "An ambiguous local name must not enter Blueprint."
+        LocalPatients.Pop()
         RecordRecent patient
         Assert RecentItems.Length = 0, "Patient records must never enter saved recent history."
         unsafePrompt := patient.Clone()
