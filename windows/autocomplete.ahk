@@ -3,7 +3,7 @@
 Persistent
 
 ; Trigger Search Windows client
-global AppVersion := "0.16.29"
+global AppVersion := "0.16.30"
 
 SendMode "Input"
 SetTitleMatchMode 2
@@ -4713,6 +4713,7 @@ PrepareLocalPatientBlueprint(choice) {
     if busy || !PatientBlueprintPreviewEnabled() || !IsPrivatePatient(choice)
         return
     busy := true
+    step := "reload the local directory"
     try {
         LoadLocalPatients()
         patient := FindCurrentLocalPatient(choice)
@@ -4724,32 +4725,43 @@ PrepareLocalPatientBlueprint(choice) {
             TrayTip "More than one local record has this name. Choose the chart manually.", "Trigger Search"
             return
         }
-        existing := Map()
-        for hwnd in WinGetList("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe")
-            existing[hwnd] := true
+        step := "open Blueprint in your usual browser"
         CancelChooser()
-        Run 'chrome.exe --new-window "https://clinician.blueprint.ai/sessions"'
-        deadline := A_TickCount + 8000
-        while A_TickCount < deadline {
-            hwnd := WinExist("A")
-            if hwnd && !existing.Has(hwnd)
-                && WinGetProcessName("ahk_id " hwnd) = "chrome.exe"
-                && WinGetClass("ahk_id " hwnd) = "Chrome_WidgetWin_1" {
-                if BlueprintPrepareTelehealth(hwnd, patient.FirstName " " patient.LastName)
-                    TrayTip "Review the selected patient and screen, then click Share yourself.", "Trigger Search"
-                else
-                    TrayTip "Blueprint stopped at a screen it could not verify. Continue manually.", "Trigger Search"
-                return
-            }
-            Sleep 100
+        ; Same shell URL launch as Alt+B: keep the existing browser profile.
+        Run "https://clinician.blueprint.ai/sessions"
+        hwnd := WinWaitActive("Blueprint ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe", , 20)
+        if !hwnd {
+            TrayTip "Blueprint did not become active in Chrome. Continue manually.", "Trigger Search"
+            return
         }
-        TrayTip "The new Blueprint window could not be verified. Continue manually.", "Trigger Search"
+        step := "run the Windows accessibility helper"
+        code := BlueprintPrepareTelehealth(hwnd, patient.FirstName " " patient.LastName)
+        if code = 0
+            TrayTip "Review the selected patient and screen, then click Share yourself.", "Trigger Search"
+        else
+            TrayTip BlueprintStopMessage(code), "Trigger Search"
     } catch {
-        TrayTip "Could not prepare Blueprint. Continue manually.", "Trigger Search"
+        TrayTip "Blueprint could not " step ". Continue manually.", "Trigger Search"
     } finally {
         busy := false
     }
 }
+
+BlueprintStopMessage(code) {
+    static reasons := Map(10, "the Blueprint search field", 11, "one exact patient match",
+        12, "the matching patient and New appointment", 13, "Record live appointment",
+        14, "Telehealth", 15, "the telehealth audio button", 16, "the Chrome sharing picker or its controls")
+    if code = -1
+        return "The Blueprint accessibility helper timed out. Continue manually."
+    if code = 2
+        return "Blueprint lost focus before it finished. Continue manually."
+    if code = 3
+        return "Blueprint needs you to sign in in Chrome. Then try again."
+    if reasons.Has(code)
+        return "Blueprint could not verify " reasons[code] ". Continue manually."
+    return "The Blueprint accessibility helper did not finish. Continue manually."
+}
+
 
 UniqueBlueprintName(patient) {
     global LocalPatients
@@ -4778,21 +4790,35 @@ try {
     $name = [Text.Encoding]::UTF8.GetString($bytes)
     Add-Type -AssemblyName UIAutomationClient
     Add-Type -AssemblyName UIAutomationTypes
-    Add-Type -MemberDefinition "[System.Runtime.InteropServices.DllImport(""user32.dll"")] public static extern System.IntPtr GetForegroundWindow();" -Name Foreground -Namespace Trigger
+    $native = @"
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetAncestor(System.IntPtr hwnd, uint flags);
+"@
+    Add-Type -MemberDefinition $native -Name Foreground -Namespace Trigger
     $handle = [IntPtr]::new([Int64]$Window)
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
     $scope = [System.Windows.Automation.TreeScope]::Descendants
     $condition = [System.Windows.Automation.Condition]::TrueCondition
     $valueId = [System.Windows.Automation.ValuePattern]::Pattern
     $invokeId = [System.Windows.Automation.InvokePattern]::Pattern
-    function Test-BlueprintOrigin {
+    function Get-ChromeAddress {
         $bars = @($root.FindAll($scope, $condition) | Where-Object {
             $_.Current.Name -eq "Address and search bar" -and -not $_.Current.IsOffscreen
         })
-        if ($bars.Count -ne 1) { return $false }
+        if ($bars.Count -ne 1) { return "" }
         $value = $null
-        if (-not $bars[0].TryGetCurrentPattern($valueId, [ref]$value)) { return $false }
-        return $value.Current.Value -match "^(?:https://)?clinician[.]blueprint[.]ai(?:/[^\s]*)?$"
+        if (-not $bars[0].TryGetCurrentPattern($valueId, [ref]$value)) { return "" }
+        return $value.Current.Value
+    }
+    function Test-BlueprintOrigin {
+        $address = Get-ChromeAddress
+        return ($address -match "^(?:https://)?clinician[.]blueprint[.]ai(?:/[^\s]*)?$" -and
+            $address -notmatch "^(?:https://)?clinician[.]blueprint[.]ai/(?:login|signup|forgot-password)(?:[/?#]|$)")
+    }
+    function Test-OwnFocus {
+        $foreground = [Trigger.Foreground]::GetForegroundWindow()
+        if ($foreground -eq $handle) { return $true }
+        return ($stage -eq 6 -and [Trigger.Foreground]::GetAncestor($foreground, 3) -eq $handle)
     }
     function Get-Visible($parent, [string]$pattern) {
         $parent.FindAll($scope, $condition) | Where-Object {
@@ -4811,7 +4837,7 @@ try {
         if ($matches.Count -gt 1) { throw "Ambiguous control" }
         if ($matches.Count -ne 1) { return $false }
         $action = $null
-        if ([Trigger.Foreground]::GetForegroundWindow() -ne $handle) { throw "Focus changed" }
+        if (-not (Test-OwnFocus)) { throw "Focus changed" }
         if ($matches[0].TryGetCurrentPattern($invokeId, [ref]$action)) {
             $action.Invoke()
             return $true
@@ -4831,12 +4857,17 @@ try {
     $steps = @($namePattern, "^New appointment$", "^Record live appointment$",
         "^Telehealth$", "^Share telehealth audio\s*\+\s*Begin recording$")
     for ($attempt = 0; $attempt -lt 40; $attempt++) {
-        if ([Trigger.Foreground]::GetForegroundWindow() -ne $handle) { exit 1 }
+        if (-not (Test-OwnFocus)) { exit 2 }
+        if ($stage -eq 0 -and (Get-ChromeAddress) -match "^(?:https://)?clinician[.]blueprint[.]ai/login(?:[/?#]|$)") { exit 3 }
         if ($stage -eq 6) {
-            # Work only inside the native Chrome picker. Never invoke Share.
-            $dialogs = @(Get-Visible $root "^Choose what to share$|^Choose what you want to share$" |
-                Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window -or
-                    $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Pane })
+            # Work only inside the Chrome picker owned by the original window.
+            # Never invoke Share.
+            $picker = [System.Windows.Automation.AutomationElement]::FromHandle([Trigger.Foreground]::GetForegroundWindow())
+            $pickerTitle = "^Choose what (?:you want )?to share(?: with .+)?$|^Share your screen$"
+            $dialogs = @(Get-Visible $picker $pickerTitle |
+                Where-Object { $_.Current.ControlType -in @([System.Windows.Automation.ControlType]::Window,
+                    [System.Windows.Automation.ControlType]::Pane, [System.Windows.Automation.ControlType]::Group) })
+            if ($picker.Current.Name -match $pickerTitle) { $dialogs = @($picker) }
             if ($dialogs.Count -eq 1) {
                 $dialog = $dialogs[0]
                 if (-not $entireScreen) { $entireScreen = Invoke-Exact $dialog "^Entire screen$" }
@@ -4847,7 +4878,7 @@ try {
                     $toggle = $null
                     if ($audio.Count -eq 1 -and $audio[0].TryGetCurrentPattern(
                         [System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
-                        if ([Trigger.Foreground]::GetForegroundWindow() -ne $handle) { exit 1 }
+                        if (-not (Test-OwnFocus)) { exit 2 }
                         if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::Off) {
                             $toggle.Toggle()
                         }
@@ -4899,8 +4930,8 @@ try {
         }
         Start-Sleep -Milliseconds 250
     }
-} catch {}
-exit 1
+    exit (10 + $stage)
+} catch { exit 1 }
 )'
     static initialized := false
     if !initialized {
@@ -4925,7 +4956,7 @@ exit 1
         deadline := A_TickCount + 28000
         while job.Status = 0 && A_TickCount < deadline
             Sleep 100
-        return job.Status != 0 && job.ExitCode = 0
+        return job.Status = 0 ? -1 : job.ExitCode
     } finally {
         if job.Status = 0
             job.Terminate()
