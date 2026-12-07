@@ -3,7 +3,7 @@
 Persistent
 
 ; Trigger Search Windows client
-global AppVersion := "0.16.34"
+global AppVersion := "0.16.35"
 
 SendMode "Input"
 SetTitleMatchMode 2
