@@ -3,7 +3,7 @@
   "files": [
     {
       "path": "windows/autocomplete.ahk",
-      "sha256": "8c938d70e6e1b5184fd03b1abf04899b6c5d7478521185725e0b060b9da8a58b"
+      "sha256": "5d076018592b7821b8907b0439303c1f600a0acbbb74a38c474d1481c1575849"
     },
     {
       "path": "windows/refresh-all.ps1",
