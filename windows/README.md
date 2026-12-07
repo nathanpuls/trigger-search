@@ -265,3 +265,6 @@ After the script works normally:
 - This is a prototype. Exit it from the green H tray icon if anything behaves
   unexpectedly.
 
+### Blueprint patient search preview (test branch only)
+
+Use an approved test account or synthetic patient. On the test installation, set `blueprintPreview=1` under `[patients]` in Trigger Search's local `settings.ini`. In F6, select the test patient, then **Prepare Blueprint telehealth**. A fresh Chrome window opens to Blueprint Sessions. The preview attempts to fill the uniquely identified search field on that page and then stops. It never selects a result, creates an appointment, starts recording, or shares a screen. Unsupported or ambiguous controls stop the flow. The existing Alt+B shortcut is unchanged. Set `blueprintPreview=0` to disable the preview.
