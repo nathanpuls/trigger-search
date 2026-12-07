@@ -3,7 +3,7 @@
   "files": [
     {
       "path": "windows/autocomplete.ahk",
-      "sha256": "1f6f0b01187310cad50c6155a6072c504b4c5627fc6e1e30773ec0f6247efa58"
+      "sha256": "9cc626ee6eaa1d98eb46e4fdbc93d5facd5db8689e67a0c1825241a4b8cf1556"
     },
     {
       "path": "windows/refresh-all.ps1",
@@ -23,7 +23,7 @@
     },
     {
       "path": "automations/dell/helpers.ahk",
-      "sha256": "340b17422c514eeffb1b1f0b3a048039de1813202dafa638c39ac7d6173afa08"
+      "sha256": "98194cd3db122c7acb563054159055cc92b071314902f715e1a54e7e23bd653e"
     }
   ]
 }
