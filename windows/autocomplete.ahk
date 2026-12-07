@@ -176,7 +176,7 @@ if SelfTesting {
 #HotIf !SelfTesting && AutomationShortcutEnabled("dell.launch-advancedmd")
 !a::RunAutomation("dell.launch-advancedmd")
 #HotIf !SelfTesting && WinActive("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe")
-; !b::StartBlueprintChartShortcut() ; Disabled; retained for reference.
+!b::StartBlueprintChartShortcut()
 !v:: {
     KeyWait "Alt"
     SendEvent "{Tab 5}"
