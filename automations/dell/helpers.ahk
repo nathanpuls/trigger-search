@@ -56,14 +56,21 @@ if DryRun {
         fn.Call()
         if Steps.Length = 0
             ExitApp 1
-        if action = "blueprint-chart" && (Steps.Length != 7
+        if action = "blueprint-chart" && (Steps.Length != 14
             || Steps[1][1] != "Send" || Steps[1][2] != "{Tab 4}"
             || Steps[2][1] != "VerifyFocus" || Steps[2][2] != "New appointment"
             || Steps[3][1] != "Send" || Steps[3][2] != "{Down}"
             || Steps[4][1] != "VerifyFocus" || Steps[4][2] != "Record live appointment"
             || Steps[5][1] != "Send" || Steps[5][2] != "{Enter}"
             || Steps[6][1] != "Select" || Steps[6][2] != "Telehealth"
-            || Steps[7][1] != "Verify" || Steps[7][2] != "Share telehealth audio + begin recording")
+            || Steps[7][1] != "Verify" || Steps[7][2] != "Share telehealth audio + begin recording"
+            || Steps[8][1] != "Send" || Steps[8][2] != "{Tab 3}"
+            || Steps[9][1] != "VerifyFocus" || Steps[9][2] != "Share telehealth audio + begin recording"
+            || Steps[10][1] != "Send" || Steps[10][2] != "{Enter}"
+            || Steps[11][1] != "Picker" || Steps[11][2] != "Entire screen"
+            || Steps[12][1] != "Picker" || Steps[12][2] != "Screen 1"
+            || Steps[13][1] != "Picker" || Steps[13][2] != "System audio"
+            || Steps[14][1] != "Invoke" || Steps[14][2] != "Share")
             ExitApp 1
         if action = "launch-advancedmd" && (Steps[1][1] != "Open"
             || Steps[1][2] != AMDStartupUrl() || Steps.Length != 2)
@@ -454,6 +461,10 @@ BlueprintChartTelehealth() {
     if DryRun {
         BlueprintChartKeys((keys) => Steps.Push(["Send", keys]), (name) => Steps.Push(["VerifyFocus", name]))
         Steps.Push(["Select", "Telehealth"], ["Verify", "Share telehealth audio + begin recording"])
+        BlueprintOpenSharePicker((keys) => Steps.Push(["Send", keys]),
+            (name) => Steps.Push(["VerifyFocus", name]))
+        BlueprintShareAfterChecks((name) => Steps.Push(["Picker", name]),
+            () => Steps.Push(["Invoke", "Share"]))
         return
     }
     if A_PtrSize != 8 || !WinActive("ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe ahk_id " TargetHwnd) {
@@ -489,10 +500,181 @@ BlueprintChartTelehealth() {
         label := "choosing Telehealth"
         BlueprintChartStep(uia, root, "Telehealth", true, &label)
         BlueprintChartStep(uia, root, "Share telehealth audio + begin recording", false, &label)
-        TrayTip "Telehealth is ready. Review the patient and start recording yourself.", "Trigger Search"
+        BlueprintOpenSharePicker(
+            (keys) => BlueprintChartSend(root, addressCondition, keys),
+            (name) => BlueprintChartCheckFocus(uia, name, &label))
+        label := "waiting for Chrome’s sharing picker"
+        picker := 0
+        deadline := A_TickCount + 5500
+        while A_TickCount < deadline && !picker {
+            hwnd := BlueprintPickerOwner()
+            if hwnd
+                picker := BlueprintFindSharePicker(uia, hwnd)
+            if !picker
+                Sleep 150
+        }
+        if !picker
+            throw Error("Chrome picker was not verified.")
+        BlueprintShareAfterChecks((name) => BlueprintSetPickerChoice(uia, picker, hwnd, name, &label),
+            () => BlueprintSubmitShare(uia, picker, hwnd, &label))
+        TrayTip "Chrome received Share. Verify Blueprint is recording.", "Trigger Search"
     } catch {
-        MsgBox "Blueprint stopped at: " label ". No recording started.", "Trigger Search", "Icon!"
+        MsgBox "Blueprint stopped at: " label ". Check Blueprint before retrying.", "Trigger Search", "Icon!"
     }
+}
+
+BlueprintOpenSharePicker(sendKeys, verifyFocus) {
+    sendKeys.Call("{Tab 3}")
+    verifyFocus.Call("Share telehealth audio + begin recording")
+    sendKeys.Call("{Enter}")
+}
+
+BlueprintShareAfterChecks(choose, share) {
+    choose.Call("Entire screen")
+    choose.Call("Screen 1")
+    choose.Call("System audio")
+    share.Call()
+}
+
+BlueprintPickerOwner() {
+    global TargetHwnd
+    hwnd := DllCall("GetForegroundWindow", "ptr")
+    if !hwnd || !TargetHwnd
+        return 0
+    if hwnd != TargetHwnd && DllCall("GetAncestor", "ptr", hwnd, "uint", 3, "ptr") != TargetHwnd
+        return 0
+    if WinGetPID("ahk_id " hwnd) != WinGetPID("ahk_id " TargetHwnd)
+        return 0
+    return hwnd
+}
+
+BlueprintFindSharePicker(uia, hwnd) {
+    p := 0
+    ComCall 6, uia, "ptr", hwnd, "ptr*", &p
+    if !p
+        return 0
+    root := ComValue(13, p, 1)
+    names := ["Choose what to share", "Choose what you want to share", "Share your screen",
+        "Choose what to share with clinician.blueprint.ai", "Choose what to share with Blueprint"]
+    matches := []
+    for name in names {
+        condition := BlueprintUiaCondition(uia, 30005, name)
+        for candidate in BlueprintUiaFind(root, condition, [50032, 50033, 50026], false) {
+            if BlueprintPickerIsNative(uia, candidate) && BlueprintFindPickerControl(uia, candidate, "Entire screen", false)
+                matches.Push(candidate)
+        }
+    }
+    if matches.Length = 1
+        return matches[1]
+    if !matches.Length && BlueprintPickerTitleAllowed(BlueprintPickerName(root))
+        && BlueprintPickerIsNative(uia, root) && BlueprintFindPickerControl(uia, root, "Entire screen", false)
+        return root
+    return 0
+}
+
+BlueprintPickerTitleAllowed(name) {
+    return RegExMatch(name, "i)^(?:Choose what (?:you want )?to share(?: with (?:clinician[.]blueprint[.]ai|Blueprint))?|Share your screen)$")
+}
+
+BlueprintPickerName(element) {
+    b := 0
+    try {
+        ComCall 23, element, "ptr*", &b
+        return b ? StrGet(b, "UTF-16") : ""
+    } finally {
+        if b
+            DllCall "oleaut32\SysFreeString", "ptr", b
+    }
+}
+
+BlueprintPickerIsNative(uia, element) {
+    w := 0
+    ComCall 16, uia, "ptr*", &w
+    if !w
+        return false
+    walker := ComValue(13, w, 1)
+    Loop 20 {
+        role := 0
+        ComCall 21, element, "int*", &role
+        if role = 50030 ; Document: never act on a page-rendered imitation.
+            return false
+        p := 0
+        ComCall 3, walker, "ptr", element, "ptr*", &p
+        if !p
+            return true
+        element := ComValue(13, p, 1)
+    }
+    return false
+}
+
+BlueprintFindPickerControl(uia, picker, name, enabled := true) {
+    names := name = "System audio" ? ["Also share system audio", "Share system audio", "Share with system audio"] : [name]
+    roles := name = "Share" ? [50000] : [50000, 50002, 50007, 50013, 50019, 50025, 50026]
+    matches := []
+    for text in names {
+        condition := BlueprintUiaCondition(uia, 30005, text)
+        for item in BlueprintUiaFind(picker, condition, roles, enabled)
+            if BlueprintPickerIsNative(uia, item)
+                matches.Push(item)
+    }
+    return matches.Length = 1 ? matches[1] : 0
+}
+
+BlueprintPickerPattern(uia, picker, name) {
+    control := BlueprintFindPickerControl(uia, picker, name)
+    if !control
+        return 0
+    if name = "System audio"
+        return BlueprintUiaPattern(control, 10015, "{94CF8058-9B8D-4AB9-8BFD-4CD0A33C8C70}")
+    return BlueprintUiaPattern(control, 10010, "{A8EFA66A-0FDA-421A-9194-38021F3578EA}")
+}
+
+BlueprintPickerChoiceOn(pattern, name) {
+    if !pattern
+        return false
+    state := 0
+    index := name = "System audio" ? 4 : 6
+    ComCall index, pattern, "int*", &state
+    return state = 1
+}
+
+BlueprintSetPickerChoice(uia, picker, hwnd, name, &label) {
+    label := "verifying " name " in Chrome’s picker"
+    deadline := A_TickCount + 3000
+    submitted := false
+    while A_TickCount < deadline {
+        if BlueprintPickerOwner() != hwnd
+            throw Error("Chrome picker lost focus.")
+        pattern := BlueprintPickerPattern(uia, picker, name)
+        if BlueprintPickerChoiceOn(pattern, name)
+            return
+        if pattern && !submitted {
+            state := -1
+            index := name = "System audio" ? 4 : 6
+            ComCall index, pattern, "int*", &state
+            if state != 0 || BlueprintPickerOwner() != hwnd
+                throw Error("Chrome picker selection could not be verified.")
+            ComCall 3, pattern ; SelectionItem.Select or Toggle from verified Off.
+            submitted := true
+        }
+        Sleep 150
+    }
+    throw Error("Required Chrome picker choice was not verified.")
+}
+
+BlueprintSubmitShare(uia, picker, hwnd, &label) {
+    label := "rechecking Screen 1 and system audio"
+    if BlueprintPickerOwner() != hwnd || !BlueprintPickerTitleAllowed(BlueprintPickerName(picker))
+        throw Error("Chrome picker changed.")
+    for name in ["Entire screen", "Screen 1", "System audio"]
+        if !BlueprintPickerChoiceOn(BlueprintPickerPattern(uia, picker, name), name)
+            throw Error("Required Chrome picker choice changed.")
+    share := BlueprintFindPickerControl(uia, picker, "Share")
+    pattern := share ? BlueprintUiaPattern(share, 10000, "{FB377FBE-8EA6-46D5-9C73-6499642D3059}") : 0
+    if !pattern || BlueprintPickerOwner() != hwnd
+        throw Error("Share button could not be verified.")
+    label := "sending Share to Chrome"
+    ComCall 3, pattern ; Invoke only after all three states have been verified.
 }
 
 BlueprintChartKeys(sendKeys, verifyFocus) {
